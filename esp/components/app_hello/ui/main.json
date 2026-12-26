@@ -1,0 +1,3 @@
+{"screen":"tailnote","w":480,"h":480,"screen_bg":"#21161e","swipe":false,"objects":[{"type":"image","parent":-1,"x":0,"y":0,"w":480,"h":480,"bind":"preview","image":"start.png","canvas":"draw"}]}
+
+
