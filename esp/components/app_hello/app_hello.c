@@ -15,13 +15,18 @@
 #endif
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "nvs.h"
 extern const unsigned char images[] asm("_binary_pictures_bin_start");
 #else
 static unsigned char *images;
 #endif
-enum Page {HOME,INDEX,LIST,CARD,SHELF,CITIES,GAME,TALK,QUIZ,SCORE,PAIR,SEARCH,DETAIL,CHOOSE,GUIDE,ALBUM,NOTES,ACT,REACT,DIARY,HEART,REMOVE,LOCATE,GEO};
+enum Page {HOME,INDEX,LIST,CARD,SHELF,CITIES,GAME,TALK,QUIZ,SCORE,PAIR,SEARCH,DETAIL,CHOOSE,GUIDE,ALBUM,NOTES,ACT,REACT,DIARY,HEART,REMOVE,LOCATE,GEO,CLEAR_RACK};
 #define LIMIT 1024
+// The low twelve bits store encountered expressions. Keep the 1.1 archive layout.
+#define GOLD_CUP (1u<<14)
+#define RACK_CLOSED (1u<<15)
+#define MILESTONE 1000
 #define W 480
 #define BG 0x1d1620
 #define GOLD 0xffda98
@@ -34,10 +39,12 @@ typedef struct {uint32_t tag;uint16_t ids[LIMIT],tastes[NUM],total,city,last,ste
 static Saved save;
 static struct {
  int page,cat,rows[NUM],n,index,first,cur,origin,top,detail;
- int pose,t,until,phase,started,tasting,level,undo,glasses;
+ int pose,t,until,phase,started,tasting,level,undo;
+ int64_t served_ms;
  int q,options[3],right,pick,story,answer,match[12],a,b,matched,moves,freeze;
  int sx,sy,x,y,down,album,seed,location,coord,invalid,warm,dragged,dragTop;
  LocationStatus locating;
+ int cleaned,confirmFrom,award,companion,lastStage,chatStyle;
  char coords[2][12];
  char line[260],query[14];
 } a;
@@ -133,6 +140,8 @@ static bool load_archive(const void *data,size_t len){
   for(int j=0;j<s->total;j++)if(s->ids[j]>=NUM)return false;
   save=*s;
  }else return false;
+ if(save.total>=MILESTONE)save.seen|=GOLD_CUP;
+ if(save.total>=LIMIT)save.seen|=RACK_CLOSED;
  a.page=HOME;return true;
 }
 static int drink_city(int i){
@@ -193,16 +202,62 @@ static void select_face(int k){
  a.page=ACT;a.album=k;save.seen|=1u<<k;store();say(faceLine[k],facePose[k],0);
 }
 static void follow_scene(int i){save.city=i;save.follow=0;store();home();}
+// The bottom row and bartender start in view. Pull the cabinet down to reveal higher rows.
+static int shelfScroll(int base,int distance){
+ int end=max2(0,((save.total+7)/8-3)*97);
+ return min2(end,max2(0,base+distance));
+}
+static bool shelfDrag(int x,int y){
+ if(a.page!=SHELF||(!a.dragged&&(abs(y-a.sy)<=15||abs(y-a.sy)<=abs(x-a.sx))))return false;
+ a.dragged=1;
+ int v=shelfScroll(a.dragTop,y-a.sy);
+ if(a.top==v)return false;
+ a.top=v;
+ return true;
+}
 static void remove_entry(void){
  if(a.detail<0||a.detail>=save.total)return;
  int j=a.detail;
  memmove(save.ids+j,save.ids+j+1,(save.total-j-1)*sizeof(save.ids[0]));
  memmove(save.place+j,save.place+j+1,save.total-j-1);
  save.total--;save.ids[save.total]=0;save.place[save.total]=0;
- a.undo=0;a.page=SHELF;a.top=min2(a.top,max2(0,((save.total+7)/8-3)*97));store();
+ a.undo=0;a.page=SHELF;a.top=shelfScroll(a.top,0);store();
 }
 
 
+#if defined(TAILNOTE_CLEAR_TEST_ONCE) || defined(TEST_UI)
+static void clear_test_data(void){
+ uint16_t city=save.city;
+ unsigned char follow=save.follow;
+ memset(&save,0,sizeof save);
+ save.tag=0x544e3032;save.city=city;save.follow=follow;save.heart=55;
+}
+#endif
+#if defined(ESP_PLATFORM) && defined(TAILNOTE_CLEAR_TEST_ONCE)
+static void clear_test_once(void){
+ nvs_handle_t db;
+ if(nvs_open("tailnote",NVS_READWRITE,&db)!=ESP_OK)return;
+ uint8_t done=0;
+ if(nvs_get_u8(db,"reset111",&done)==ESP_ERR_NVS_NOT_FOUND){
+  // Only remove Tailnote app data. Never erase the partition or shared settings.
+  clear_test_data();
+  esp_err_t err=nvs_erase_key(db,"bar");
+  if(err==ESP_ERR_NVS_NOT_FOUND)err=ESP_OK;
+  if(err==ESP_OK)err=nvs_set_blob(db,"bar2",&save,sizeof save);
+  if(err==ESP_OK)err=nvs_commit(db);
+  size_t len=sizeof save;
+  Saved *check=malloc(len);
+  if(err==ESP_OK&&check&&nvs_get_blob(db,"bar2",check,&len)==ESP_OK&&len==sizeof save&&
+     memcmp(check,&save,len)==0&&nvs_set_u8(db,"reset111",1)==ESP_OK&&nvs_commit(db)==ESP_OK){
+   a.page=HOME;
+   a.cleaned=1;
+  }else a.cleaned=-1;
+  free(check);
+ }
+ nvs_close(db);
+}
+#endif
+static int64_t drink_clock_ms(void);
 static void setup(void){
  save=(Saved){.tag=0x544e3032,.city=7,.heart=55};a.page=GUIDE;
 #ifdef ESP_PLATFORM
@@ -216,17 +271,21 @@ static void setup(void){
   }
   free(loaded);nvs_close(db);
  }
+#ifdef TAILNOTE_CLEAR_TEST_ONCE
+ clear_test_once();
+#endif
 #else
  FILE *file=fopen(TN_ASSET_PATH,"rb");if(file){fseek(file,0,SEEK_END);long len=ftell(file);rewind(file);images=malloc(len);if(images&&fread(images,1,len,file)!=(size_t)len){free(images);images=NULL;}fclose(file);}
 #endif
+ a.served_ms=drink_clock_ms()-900000;a.level=2;a.chatStyle=5;
  a.seed=17+save.step; a.cur=save.last?(int)save.last-1:-1;a.cat=-1;
  say(welcome[save.city],0,0);
 #if defined(ESP_PLATFORM) && defined(TAILNOTE_SCAN_ONCE)
  // An explicit deployment option. Mark before connecting to prevent reboot loops.
  if(nvs_open("tailnote",NVS_READWRITE,&db)==ESP_OK){
   uint8_t tried=0;
-  bool first=nvs_get_u8(db,"scan110",&tried)==ESP_ERR_NVS_NOT_FOUND;
-  bool run=first&&nvs_set_u8(db,"scan110",1)==ESP_OK&&nvs_commit(db)==ESP_OK;
+  bool first=nvs_get_u8(db,"scan111",&tried)==ESP_ERR_NVS_NOT_FOUND;
+  bool run=first&&nvs_set_u8(db,"scan111",1)==ESP_OK&&nvs_commit(db)==ESP_OK;
   nvs_close(db);
   if(run){a.page=LOCATE;scene_scan_start();a.locating=LOC_SEARCH;}
  }
@@ -249,19 +308,53 @@ static void list(int category){
 }
 static void card(int id,int origin){a.query[0]=0;list(drinks[id].category);for(int k=0;k<a.n;k++)if(a.rows[k]==id)a.index=k;a.page=CARD;a.origin=origin;}
 static void cabinet(void){a.page=SHELF;a.top=0;}
+static bool full(void){return save.total>=LIMIT||(save.seen&RACK_CLOSED);}
+static void confirm_clear(void){a.confirmFrom=a.page;a.page=CLEAR_RACK;}
+static void clear_cabinet(void){
+ memset(save.ids,0,sizeof save.ids);memset(save.place,0,sizeof save.place);
+ save.total=0;save.last=0;save.seen&=~RACK_CLOSED;
+ a.cur=-1;a.companion=0;a.undo=0;a.top=0;a.award=0;a.detail=-1;
+ home();say("酒柜收拾好了，手记还在。",1,20);store();
+}
+static int64_t drink_clock_ms(void){
+#ifdef ESP_PLATFORM
+ return esp_timer_get_time()/1000;
+#else
+ return (int64_t)a.t*200;
+#endif
+}
+static int drink_level(int64_t elapsed){
+ return elapsed>=900000?2:elapsed>=300000?1:0;
+}
 static void order(bool taste){
- int i=a.rows[a.index];if(save.follow)save.city=drink_city(i);home();a.cur=i;save.last=i+1;a.started=a.t;a.phase=1;a.tasting=taste;a.glasses=a.t;a.undo=0;a.level=0;
+ if(!taste&&full()){confirm_clear();return;}
+ a.award=0;
+ int i=a.rows[a.index];if(save.follow)save.city=drink_city(i);home();a.cur=i;save.last=i+1;a.started=a.t;a.phase=1;a.tasting=taste;a.companion=0;a.served_ms=drink_clock_ms();a.undo=0;a.level=0;
  if(taste){if(save.tastes[i]<65535)save.tastes[i]++;save.seen|=1u<<reaction(i);}
  else{
-  if(save.total==LIMIT){memmove(save.place,save.place+1,LIMIT-1);memmove(save.ids,save.ids+1,(LIMIT-1)*sizeof(uint16_t));save.total--;}
   save.place[save.total]=save.city+1;save.ids[save.total++]=i;
+  if(save.total==MILESTONE&&!(save.seen&GOLD_CUP)){save.seen|=GOLD_CUP;a.award=1;}
+  if(save.total==LIMIT)save.seen|=RACK_CLOSED;
  }
  say(drinks[i].cup<0?"听，冰块在摇壶里跳舞。":"这杯交给我，马上就好。",drinks[i].open,0);store();
 }
+static const char *const beside[3][6]={
+ {"这杯我陪你，慢慢来。","你的杯子在这儿。我的？是牛奶。","今晚坐这儿吧，窗边的位置给你留着呢。","我陪你喝完这一杯。今天过得怎么样？","来，碰个杯。小心，别碰到我的胡子。","我把爪子擦干净啦。想握一会儿吗？"},
+ {"还剩半杯。你慢慢说，我听着。","你看窗外那盏灯，像不像一颗小星星？","还剩半杯呢。要不要听我讲讲今天的事？","我把水也放在手边了，歇一会儿吧。","不想说话也行，我陪你看会儿夜景。","你慢慢坐，我在这儿打个小呼噜。"},
+ {"杯子空啦。要不要换杯水，聊会儿天？","喝完这一杯，我还能给你调杯青柠苏打。","杯子我来收。想再来一杯，还是聊聊天？","再坐一会儿吧。我的猫爪还暖着呢。","杯子空了，陪你的时间还没到点。","下次还给你留这张椅子，好不好？"}
+};
+static void company(int stage){
+ int k=(a.chatStyle+6-stage)%6;
+ say(beside[stage][k],stage==1?0:1,45);
+ a.lastStage=stage;
+}
 static void done(void){
- a.phase=0;
+ a.phase=0;a.served_ms=drink_clock_ms();a.level=0;
+ a.companion=1;a.lastStage=0;a.chatStyle=(a.chatStyle+1)%6;
  if(a.tasting){a.album=reaction(a.cur);a.page=REACT;if(a.album==0||a.album==7)a.warm=a.t+120;say(drinks[a.cur].line,facePose[a.album],0);}
- else{char buf[140];snprintf(buf,sizeof buf,"%s，给你记好啦。",drinks[a.cur].name);say(buf,1,14);a.undo=a.t+70;}
+ else if(a.award){say("第一千条回忆！我把纪念金杯摆在吧台啦。",7,40);a.undo=a.t+70;}
+ else if(full()){say("酒柜装满啦。清空后才能再记一笔。",1,32);a.undo=0;}
+ else{company(0);a.undo=a.t+70;}
 }
 static void quiz(void){
  a.page=QUIZ;a.q=(save.step*159+31)%NQUIZ;
@@ -289,13 +382,46 @@ static void title(const char *s,const char *r){
  text(23,17,290,22,GOLD,s,1);if(r)btn(320,8,140,41,r,false);
 }
 static void vessel(int,int,int,int);
+// Overlay the lower half of the original pour on the matching empty glass.
+static void bar_glass(int type,int level){
+ const int id=CUP+type*3;
+ if(type<0||type>=20)return;
+ if(type==4||type==9){
+  // Glazed cups obscure a side view. Indicate liquid with a recessed meniscus.
+  picture(id+2,427,299,89);
+  int cy=type==4?262:270;
+  int radius=level==0?15:level==1?11:0;
+  for(int y=-4;y<=4;y++){
+   int edge=16-y*y*7/10;
+   rect(427-edge,cy+y,2*edge+1,1,y<0?0x60546c:0xb2a8a6);
+   int dy=y-(level==1?1:0),w=radius-dy*dy*(level==0?1:2);
+   if(w>0)rect(427-w,cy+y,2*w+1,1,dy<0?0x64bad6:0xa9e7f6);
+  }
+  if(!level){rect(417,cy-2,13,2,0xfffee1);rect(433,cy+2,4,1,0xffffff);}
+  if(level==1)rect(422,cy+1,7,1,0xfffee1);
+  return;
+ }
+ picture(id+(level?2:0),427,299,89);
+ if(level!=1)return;
+ static const unsigned char waterline[]={65,60,65,70,0,39,40,34,34,0,42,66,49,50,54,58,57,59,50,52};
+ const struct Pic *p=&art[id];
+ const uint16_t *pal=(const uint16_t *)(images+p->pos);
+ const unsigned char *data=images+p->pos+512;
+ for(int y=waterline[type];y<89;y++){
+  for(int x=0;x<89;x++){
+   int q=data[(y*p->h/89)*p->w+x*p->w/89];
+   if(q)fb[(210+y)*W+383+x]=pal[q];
+  }
+ }
+}
 static void bar(int pose,const char *message,const char *side,bool hide){
  picture(CITY+save.city,240,320,320);picture(CAT+pose,240,294,230);
  if(!hide&&a.cur>=0){
+  if(!a.phase)a.level=drink_level(drink_clock_ms()-a.served_ms);
   const struct Drink *d=&drinks[a.cur];
   rect(388,300,72,4,0xf2a953);rect(392,298,64,3,0x532021);
-  if(d->cup<0)vessel(a.cur,416,299,a.level==2?74:103);
-  else{vessel(a.cur,366,299,116);picture(CUP+d->cup*3+a.level,427,299,89);}
+  if(d->cup<0)vessel(a.cur,416,299,103);
+  else{vessel(a.cur,366,299,116);bar_glass(d->cup,a.level);}
  }
  rect(0,320,480,2,0x8c4d32);text(19,346,51,19,GOLD,"阿墨",1);
  int sz=span(message,18)>566?15:18;
@@ -303,85 +429,67 @@ static void bar(int pose,const char *message,const char *side,bool hide){
  btn(382,335,80,47,side,false);
 }
 
-// One deterministic miniature per catalog entry. Geometry, foil, paper and monogram
-// are drawn at the actual destination scale, avoiding full-size per-item textures.
-static void miniature(int id,int cx,int foot,int height){
- const struct Drink *d=drinks+id;
- unsigned key=2166136261u;
- for(const unsigned char *s=(const unsigned char*)d->en;*s;s++)key=(key^*s)*16777619u;
- int c=d->category,top=foot-height;
- int width=height*(c==7||c==13?60:c==5||c==6?51:c==1||c==8||c==10?44:32)/100;
- int left=cx-width/2,neck=(c==4?40:c==2||c==3?33:18)+(int)(key%9);
- unsigned liquids[]={0xff9022,0x9a410d,0x490d18,0x958827,0x28532b,0x893408,0xec653b,0x8b310d,0x4d98a3,0x873304,0xc6ad6d,0x9eb9c5,0x315145,0xebeadb};
- unsigned ink[]={0x132639,0x591224,0x184634,0x9b2d10,0x472235,0x211714,0x492e16};
- unsigned body=liquids[c],shade=ink[(key>>4)%7],paper=(key&8)?0xffedc3:0xffda96;
- int style=key%5,seal=((key>>12)&1);
- if(c==6){
-  unsigned juice[]={0xff7657,0xd59a18,0x98c439,0xa14d87,0xffb852,0x54a4bd,0xcc4268,0xe8d4a8};
-  body=juice[(key>>9)%8];
- }else if(c==5&&(key&4))body=0x184628;
- else if(c==13&&(key&4))body=0x254b7c;
- else if(c==10&&strstr(d->en,"Blanco"))body=0x9cbbb4;
- int ylab=56+style;
- for(int y=0;y<height;y++){
-  int v=y*100/height,py=top+y;
-  if(py<0||py>=W)continue;
-  int r=48,cap=v<10;
-  if(c==6){
-   if(v<12)continue;
-   if(style==0||style==2)r=v<51?48-(v-12)*(v-12)/35:v<94?4:33;
-   else r=47-(v-12)/(style==4?4:8);
-  }else if(v<neck)r=cap?21:16;
-  else if(c==7||c==13||c==10){
-   int q=v-68;r=min2(48,50-q*q/65);r=max2(r,16);
-   if(c==10&&style==1)r=17+(v-neck)*31/(100-neck);
-  }else if(v<neck+15)r=16+(v-neck)*(c==2?6:3);
-  else if((c==8||c==1)&&style<=1)r=43+v/22;
-  if(c==5&&style==2)r=v<5||v>=95?39:47;
-  r=min2(48,r);
-  int half=max2(1,width*r/100);
-  for(int x=-half;x<=half;x++){
-   int px=left+width/2+x;if(px<0||px>=W)continue;
-   int u=x*48/half,light=77+(u+48)/2+((u>-35&&u<-26)?52:0);
-   if(abs(u)>39)light=59;
-   unsigned col=body;
-   if(c==6){
-    if(v<20||v>94||(r<8))col=0xefddc9;
-    else if((v+u+100)%32<3||((v*7+u*3+500)%81<3))col=0xffec9b;
-    else light=134-v/3;
-   }else if(cap||(c==4&&v<32)){
-    col=seal||c==4?0xd69b38:shade;if(v%7<2)col=0xffc66a;
-   }else if(v==neck-2||v==neck-3||v>=96)col=0xd1a560;
-   else if(v>=ylab-7&&v<ylab+25&&abs(u)<43-(style==2?abs(v-ylab-9)/2:0)){
-    int t=v-ylab;
-    col=seal?paper:shade;
-    light=abs(u)>32?82:100;
-    if(t==-6||t==22||t==19)col=0xc18535;
-    else if(t>=11&&t<=16&&(t&1)&&abs(u)<25-(t%3)*4)col=seal?shade:paper;
-   }else if(v>neck+12&&v<94&&style==3&&u%10<2&&u>10)light+=34;
-   else if(v>=90)light+=37;
-   if(abs(x)==half||v>=99||(!v&&c!=6))col=0x3a1920;
-   if(x==1-half&&v<95)col=0xffca78;
-   if(x==half-2&&v<94&&v%27<18)col=0xffdf9e;
-   col=(min2(255,(col>>16)*light/100)<<16)|(min2(255,((col>>8)&255)*light/100)<<8)|min2(255,(col&255)*light/100);
-   fb[py*W+px]=rgb(col);
+// The packed table is indexed by the persistent drink ID (independent of menu sort).
+// Each row stores a left transparent margin, count and the palette indices in between.
+static void vessel(int id,int cx,int foot,int height){
+ if(id<0||id>=NUM)return;
+ const struct Sprite *p=bottles+id;
+ if(!p->w||!p->h||height<1)return;
+ int fill=(height==103&&drinks[id].cup<0)?a.level:0;
+ int limit=height==79?57:height==43?32:height==57||height==53?62:height==116?101:height==103?98:height==97?98:height>=160?184:125;
+ int width=max2(1,(height*p->w+p->h/2)/p->h);
+ if(width>limit){height=max2(1,limit*p->h/p->w);width=limit;}
+ int left=cx-width/2,top=foot-height;
+ if(foot<=0||top>=W||left>=W||left+width<=0)return;
+ const uint16_t *pal=(const uint16_t *)(images+p->pos);
+ const uint8_t *row=images+p->pos+p->colors*2;
+ int src=0,rim=0,base=p->h-1;
+ if(fill){
+  int widest=0,length[256]={0};
+  const uint8_t *line=row;
+  for(int k=0;k<p->h;k++){
+   int n=line[1];length[k]=n;widest=max2(widest,n);
+   line+=2+(p->colors<=128?n-n/8:n);
+  }
+  while(rim<base&&length[rim]*3<widest*2)rim++;
+  for(int k=rim+3;k+5<p->h;k++){
+   if(length[k]*4<widest&&length[k+1]*4<widest&&length[k+2]*4<widest){base=k;break;}
+  }
+  if(base-rim<8){rim=0;base=p->h-1;}
+ }
+ for(int y=max2(0,-top);y<min2(height,W-top);y++){
+  int line=y*p->h/height;
+  while(src<line){int n=row[1];row+=2+(p->colors<=128?n-n/8:n);src++;}
+  int l=row[0],end=l+row[1];
+  int l0=max2(-left,(l*width+p->w-1)/p->w);
+  int l1=min2(W-left,(end*width+p->w-1)/p->w);
+  for(int x=l0;x<l1;x++){
+   int off=x*p->w/width-l,q;
+   if(p->colors<=128){
+    // Seven bits per pixel. Each scanline starts on a byte boundary.
+    int bit=off*7,shift=bit&7;
+    const uint8_t *pair=row+2+(bit>>3);
+    unsigned word=pair[0];
+    if(shift>1)word|=(unsigned)pair[1]<<8;
+    q=(word>>shift)&127;
+   }else q=row[2+off];
+   if(!q&&(!fill||line!=rim))continue;
+   uint16_t *dest=fb+(top+y)*W+left+x;
+   if(fill==2&&line<rim)continue;
+   if(!fill||line<rim||line>=base){*dest=pal[q];continue;}
+   int half=rim+(base-rim)/2;
+   if(fill==1&&line>=half){
+    *dest=(line==half)?(uint16_t)(((pal[q]>>1)&0x7bef)+0x7b8b):pal[q];
+    continue;
+   }
+   int edge=min2(x-l0,l1-1-x);
+   if(edge==0||line==rim||line==base-1){*dest=rgb(0xffe4bd);continue;}
+   unsigned glass=(edge<=2||x-l0==5||x-l0==6||l1-x==5)?0x91b4c9:0x383844;
+   uint16_t k=rgb(glass);
+   *dest=(uint16_t)(((*dest>>1)&0x7bef)+((k>>1)&0x7bef));
+
   }
  }
- if(c==6){
-  int sz=max2(2,height/13);
-  rect(cx+width/6,top+height/11,sz*2,sz,0x529132);rect(cx+width/4,top+height/19,sz,sz,0xa0ce56);
-  rect(cx-width/3,top+height/10,sz,sz,0xde312e);
- }else if(height>=52){
-  char tag[5]={0};int n=0;
-  for(const char *s=d->en;*s&&n<3;s++)if((*s>='A'&&*s<='Z')||(*s>='0'&&*s<='9'))tag[n++]=*s;
-  if(!n){tag[0]='T';tag[1]='N';}
-  int sz=max2(6,min2(width*35/100,height/8));
-  text(cx-span(tag,sz)/2,top+ylab*height/100,width,sz,seal?shade:paper,tag,1);
- }
-}
-static void vessel(int i,int x,int y,int h){
- if(i<0||i>=NUM)return;
- if(i<430)picture(BOTTLE+i,x,y,h);else miniature(i,x,y,h);
 }
 static void wood(int bottom){
  // Warm paired pools of light over narrow walnut boards.
@@ -427,6 +535,11 @@ static void drawShelf(void){
   picture(RACK,240,480+a.top,189);picture(CAT+(a.t/17%3==2),224,468+a.top,180);
   int drink=10;for(int k=save.total-1;k>=0;k--)if(drinks[save.ids[k]].cup<0){drink=save.ids[k];break;}
   vessel(drink,362,472+a.top,84);
+  if((save.total||full())&&a.top<108){
+   char total[30];snprintf(total,sizeof total,"%d / %d",save.total,LIMIT);
+   rect(14,371+a.top,116,66,0x201216);mid(14,377+a.top,116,15,GOLD,total);
+   btn(14,397+a.top,116,40,"清空酒柜",false);
+  }
  }
  if(!save.total&&a.top==0){rect(71,120,338,44,0x281922);mid(73,132,334,18,GOLD,"选「今天喝这个」，摆上第一杯");}
 }
@@ -451,11 +564,53 @@ static void faceExtras(int j){
 }
 
 
+static void goldCup(void){
+ // 3-pixel enamel, bronze and gold tiles. The base carries the milestone.
+ static const char *artwork[]={
+ "   ###################   ",
+ "   #WLLWWWWLLLWWLLYBO#   ",
+ "  ##OLYYYBBBBBOOOORR##  ",
+ " #YL#WLLYYYYYYYBBBO#LY# ",
+ "#LB##WLLLYYYYYYYBBO##OL#",
+ "#Y# #WLYYRYYYRYYBBO# #B#",
+ "#Y# #LLYRRRRRRRYBBO# #B#",
+ "#LB #YLBRLRRRLRBBBO# YB#",
+ " #LO#LYYRRRRRRRYBOO#LB# ",
+ "  #OL#LYYRRRRRYBBO#LO#  ",
+ "   #BB#LYYYYYYBBO#BO#   ",
+ "    ###OLLYYYBBOO###    ",
+ "       #OLLYBBO#        ",
+ "        ##YLO##         ",
+ "         #LYB#          ",
+ "        #LWYBO#         ",
+ "         #LYO#          ",
+ "        #LYYYO#         ",
+ "      ##WLLYYBO##       ",
+ "    ##WLWLLYYBBOO##     ",
+ "   #OOOOBBBBBBOOOOR#    "
+ };
+ static const unsigned ink[]={0x391523,0xfffadd,0xffea86,0xffbf32,0xdb6b12,0x974118,0x6c241b};
+ rect(44,295,91,6,0x421713);
+ for(unsigned row=0;row<sizeof artwork/sizeof *artwork;row++){
+  const char *keys="#WLYBOR";
+  for(int col=0;artwork[row][col];col++){
+   const char *q=strchr(keys,artwork[row][col]);
+   if(q)rect(54+col*3,218+(int)row*3,3,3,ink[q-keys]);
+  }
+ }
+ rect(59,279,63,18,0x441b19);rect(62,280,57,15,0x8a3819);
+ mid(59,280,63,14,0xffeb9b,"1000");
+ rect(54,295,72,3,0xffc44a);
+ if((a.t/3)%4<2)star(51,212,0xffeea0);
+ if((a.t/3)%4==2)star(133,239,0xfffcda);
+}
+
 static void render(void){
  char buf[132];rect(0,0,480,480,BG);
  switch(a.page){
  case HOME:case GUIDE:
   bar(a.pose,a.line,a.phase?"跳过":a.undo>a.t?"撤销":"手记",a.phase==1||a.phase==2||(a.phase==3&&a.tasting));
+  if((save.seen&GOLD_CUP)&&!a.phase)goldCup();
   if(!a.phase){
    btn(13,9,86,38,cities[save.city],false);snprintf(buf,sizeof buf,"快乐 %d",save.heart);
    btn(174,10,132,36,buf,false);btn(365,9,102,38,"今日闲聊",false);
@@ -504,13 +659,21 @@ static void render(void){
   text(255,263,190,16,INK,d->cup<0?d->method:d->flavor,5);
   snprintf(buf,sizeof buf,"阿墨尝过 %d 次",save.tastes[i]);mid(248,376,207,17,RUST,buf);
   if(a.page==CARD){
-   mid(0,440,46,24,GOLD,"<");btn(49,419,172,52,"摆上吧台",false);btn(227,419,201,52,"今天喝这个",true);mid(432,440,46,24,GOLD,">");
+   mid(0,440,46,24,GOLD,"<");btn(49,419,172,52,"摆上吧台",false);btn(227,419,201,52,full()?"已满 · 清空酒柜":"今天喝这个",true);mid(432,440,46,24,GOLD,">");
   }else{if(save.place[a.detail]>0&&save.place[a.detail]<=13){
      snprintf(buf,sizeof buf,"%s窗景",cities[save.place[a.detail]-1]);mid(14,350,218,15,RUST,buf);}
     btn(21,416,133,46,"看酒卡",false);btn(161,416,158,46,"移除这次",false);btn(326,416,132,46,"回吧台",true);}
   break;}
 
  case SHELF:drawShelf();break;
+ case CLEAR_RACK:
+  drawShelf();
+  rect(40,119,400,231,0xc7803b);rect(43,122,394,225,0x281922);
+  mid(45,143,390,23,GOLD,full()?"本轮已满，清空后才能新增":"清空酒柜？");
+  snprintf(buf,sizeof buf,"这 %d 条酒柜记录将永久删除。",save.total);
+  mid(46,191,388,18,0xffe8c2,buf);
+  mid(46,222,388,16,WARM,(save.seen&GOLD_CUP)?"保留纪念金杯、手记和游戏进度":"保留手记和游戏进度");
+  btn(60,270,170,52,"保留",true);btn(250,270,170,52,"确认清空",false);break;
  case REMOVE:
   drawShelf();
   rect(43,129,394,215,0xc7803b);rect(46,132,388,209,0x281922);
@@ -531,7 +694,8 @@ static void render(void){
   modalBox("选择当前所在城市");
   {const char *scanText[]={"选城市就近匹配窗景","正在扫描并连接已保存的 Wi-Fi","正在校准网络时间","按公网 IP 估算城市","已匹配最近场景","请先在 Vibe 中配置 Wi-Fi，或手选","未连上 Wi-Fi，请手选或重试","网络定位不可用，请手选或重试"};
   if(a.locating==LOC_CONFIG)snprintf(buf,sizeof buf,"扫到 %d 个热点，请在 Vibe 配网",scene_network_count());
-  mid(33,84,414,16,0xf7c590,a.locating==LOC_CONFIG?buf:scanText[a.locating]);}
+  mid(33,84,414,16,0xf7c590,a.locating==LOC_CONFIG?buf:scanText[a.locating]);
+  if(a.cleaned)mid(30,438,420,13,GOLD,a.cleaned>0?"测试记录已清空":"清理未完成");}
   for(int j=0;j<18;j++)btn(41+j%3*135,114+j/3*44,128,40,nearby[j+a.location*18].name,false);
   btn(41,386,127,47,a.location?"上一页":"更多城市",false);btn(176,386,127,47,"经纬度",false);btn(311,386,127,47,"重新定位",true);break;
  case GEO:
@@ -661,6 +825,12 @@ static void back(void){
 }
 static void touch(int x,int y,int dx,int dy){
  if(a.page==GUIDE){back();return;}
+ if(a.page==CLEAR_RACK){
+  if(abs(dx)>14||abs(dy)>14){a.page=a.confirmFrom;return;}
+  if(y>=270&&y<322&&x>=250&&x<420)clear_cabinet();
+  else if(x<231||y<119||y>350)a.page=a.confirmFrom;
+  return;
+ }
  if(a.page==REMOVE&&(abs(dx)>45||abs(dy)>38)){a.page=DETAIL;return;}
  if(a.page==ACT&&abs(dx)>45){select_face((a.album+(dx<0?1:11))%12);return;}
  if((a.page==CARD||a.page==DETAIL||a.page==NOTES)&&dy>95&&abs(dy)>abs(dx)){home();return;}
@@ -674,7 +844,7 @@ static void touch(int x,int y,int dx,int dy){
  if(abs(dy)>38){
   if(a.page==LIST||a.page==NOTES)a.first=max2(0,min2(max2(0,(a.n-1)/6*6),a.first+(dy<0?6:-6)));
   else if(a.page==DIARY)a.first=max2(0,min2(max2(0,(save.chatCount-1)/4*4),a.first+(dy<0?4:-4)));
-  else if(a.page==SHELF)a.top=max2(0,min2(189+max2(0,(save.total+7)/8-3)*97,a.top+(dy<0?97:-97)));
+  else if(a.page==SHELF)a.top=shelfScroll(a.top,dy);
   else if(dy>0)back();
   return;
  }
@@ -684,9 +854,10 @@ static void touch(int x,int y,int dx,int dy){
   if(y<58){if(x<124)a.page=CITIES;else if(x>337)talk();else a.page=HEART;}
   else if(y>392){if(x<134)a.page=GAME;else if(x>346)talk();else a.page=CHOOSE;}
   else if(y>320&&x>370){
-   if(a.undo>a.t&&save.total){save.total--;save.place[save.total]=0;a.undo=0;say("已撤销，杯子还放在你手边。",1,15);store();}
+   if(a.undo>a.t&&save.total){save.total--;save.place[save.total]=0;save.ids[save.total]=0;if(a.award){save.seen&=~GOLD_CUP;a.award=0;}a.companion=0;a.undo=0;say("已撤销，杯子还放在你手边。",1,15);store();}
    else{a.first=0;a.page=NOTES;}
-  }else if(x>338&&a.cur>=0)card(a.cur,HOME);
+  }else if((save.seen&GOLD_CUP)&&x>=34&&x<=147&&y>=198&&y<=316)say("这是我们第一千条回忆的纪念金杯。",7,25);
+  else if(x>338&&a.cur>=0)card(a.cur,HOME);
   else{save.heart=min2(100,save.heart+1);int v=rng(12);save.seen|=1u<<v;store();say(faceLine[v],facePose[v],12);}
   break;
  case INDEX:
@@ -714,6 +885,7 @@ static void touch(int x,int y,int dx,int dy){
   break;
  case SHELF:{
   int foot=291+a.top;
+  if(x>=14&&x<130&&y>=371+a.top&&y<438+a.top&&(save.total||full())){confirm_clear();break;}
   if(y>=foot){home();break;}
   int j=(foot-y-1)/97*8+x/60;if(j>=0&&j<save.total){a.detail=j;a.page=DETAIL;}
   break;}
@@ -826,8 +998,8 @@ static bool tick(void){
   int lat=0,lon=0;LocationStatus status=scene_scan_poll(&lat,&lon);
   if(status==LOC_OK){
    follow_scene(nearest_scene(lat,lon));char m[100];
-   snprintf(m,sizeof m,"按网络位置匹配到%s，偏远时可手动选择。",cities[save.city]);
-   say(m,1,26);return true;
+   snprintf(m,sizeof m,a.cleaned>0?"测试记录已清空，按网络位置匹配到%s。":"按网络位置匹配到%s，可手动选择。",cities[save.city]);
+   say(m,1,a.cleaned?150:26);return true;
   }
   if(a.locating!=status){a.locating=status;return true;}
  }
@@ -843,11 +1015,16 @@ static bool tick(void){
   else return false;
   return true;
  }
- int l=a.t-a.glasses>=7500?2:a.t-a.glasses>=3000?1:0;
- if(a.level!=l){a.level=l;return true;}
+ int l=drink_level(drink_clock_ms()-a.served_ms);
+ bool changed=a.level!=l;
+ a.level=l;
+ if(a.companion&&a.cur>=0&&l>a.lastStage&&(!a.until||a.t>=a.until)){
+  company(l);return true;
+ }
+ if(changed)return true;
  if(a.until&&a.t>=a.until){say(welcome[save.city],0,0);return true;}
  if(a.t%51==0&&!a.until){a.pose=rng(2)?1:8;a.until=a.t+8;return true;}
- return a.t==a.undo;
+ return a.t==a.undo||((save.seen&GOLD_CUP)&&a.t%3==0);
 }
 #ifndef TEST_UI
 struct app_hello{esp_gsp_handle_t ui;void *timer;esp_gsp_err_t err;};
@@ -868,10 +1045,7 @@ static void point(esp_gsp_handle_t ui,int32_t x,int32_t y,bool pressed,void *ctx
  if(pressed){
   if(!a.down){a.sx=x;a.sy=y;a.down=1;a.dragTop=a.top;a.dragged=0;}
   a.x=x;a.y=y;
-  if(a.page==SHELF&&(a.dragged||(abs(y-a.sy)>15&&abs(y-a.sy)>abs(x-a.sx)))){
-   a.dragged=1;int v=max2(0,min2(189+max2(0,(save.total+7)/8-3)*97,a.dragTop+a.sy-y));
-   if(a.top!=v){a.top=v;repaint(ctx);}
-  }
+  if(shelfDrag(x,y))repaint(ctx);
  }
  else if(a.down){a.down=0;if(!a.dragged)touch(a.sx,a.sy,a.x-a.sx,a.y-a.sy);repaint(ctx);}
 }

@@ -130,13 +130,16 @@ static void scan_task(void *ctx){
     }
 stop:
     esp_wifi_disconnect();
+    // Keep RX buffer ownership valid until TCP has drained outstanding traffic.
+    vTaskDelay(pdMS_TO_TICKS(500));
     esp_wifi_stop();
 finish:
     mbedtls_platform_zeroize(&prefs,sizeof prefs);
     mbedtls_platform_zeroize(&cfg,sizeof cfg);
     if(connected_driver){
         esp_wifi_set_config(WIFI_IF_STA,&cfg);
-        if(esp_wifi_deinit()==ESP_OK)connected_driver=false;
+        // Iris and lwIP may still own RX buffers after leaving the AP.
+        // Stop the radio, but keep the initialized driver for the next request.
     }
     atomic_store(&state,result);
     vTaskDelete(NULL);
