@@ -1,6 +1,6 @@
 #pragma once
 typedef enum {LOC_IDLE,LOC_SEARCH,LOC_CLOCK,LOC_REQUEST,LOC_OK,LOC_CONFIG,LOC_OFFLINE,LOC_ERROR} LocationStatus;
-#ifdef ESP_PLATFORM
+#if defined(ESP_PLATFORM) || defined(TAILNOTE_TEST_LOCATION)
 int scene_network_count(void);
 void scene_scan_start(void);
 LocationStatus scene_scan_poll(int *lat,int *lon);

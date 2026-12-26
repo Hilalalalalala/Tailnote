@@ -1,9 +1,102 @@
 #define TEST_UI 1
+#define TAILNOTE_TEST_LOCATION 1
+#define TAILNOTE_TEST_TIME 1
 #define TN_ASSET_PATH "pictures.bin"
 #include "app_hello.c"
 #include <assert.h>
+static LocationStatus response;
+static int test_lat,test_lon,starts;
+int scene_network_count(void){return 3;}
+void scene_scan_start(void){starts++;response=LOC_SEARCH;}
+LocationStatus scene_scan_poll(int *lat,int *lon){
+ if(response==LOC_OK){*lat=test_lat;*lon=test_lon;}
+ return response;
+}
 static void shot(const char *file){render();FILE *f=fopen(file,"wb");assert(f);fwrite(fb,2,W*W,f);fclose(f);}
 static void tap(int x,int y){touch(x,y,0,0);}
+static void test_lighting(void){
+ Saved before=save;unsigned char ui[sizeof a];memcpy(ui,&a,sizeof a);
+ const time_t winter=1768435200,summer=1781481600; // UTC midnight, 15 Jan and 15 Jun 2026
+ const int winter_offset[]={9,8,8,0,1,9,-5,8,8,8,8,8,8,8,8,8,8,8,8,8,0,8};
+ const int period[]={0,0,0,0,0,1,1,1,1,2,2,2,2,2,2,2,3,3,3,0,0,0,0,0};
+ assert(sizeof winter_offset/sizeof winter_offset[0]==SCENE_COUNT);
+ for(int city=0;city<SCENE_COUNT;city++){
+  test_utc=0;assert(scene_light(city)==0);
+  for(int dst=0;dst<2;dst++)for(int h=0;h<24;h++){
+   int offset=winter_offset[city]+(dst&&(city==3||city==4||city==6||city==20));
+   test_utc=(dst?summer:winter)+3600*h;
+   assert(scene_light(city)==period[(h+offset+24)%24]);
+  }
+ }
+ // UTC instants at the four 2026 daylight-saving boundaries.
+ const struct {time_t at;int city,from,to;} changes[]={
+  {1772928000+7*3600,6,-5,-4},{1793491200+6*3600,6,-4,-5},
+  {1774742400+3600,3,0,1},{1792886400+3600,3,1,0},
+  {1774742400+3600,4,1,2},{1792886400+3600,4,2,1},
+  {1774742400+3600,20,0,1},{1792886400+3600,20,1,0}
+ };
+ for(size_t i=0;i<sizeof changes/sizeof changes[0];i++){
+  time_t t=changes[i].at-1;assert(scene_offset(changes[i].city,gmtime(&t))==changes[i].from);
+  t++;assert(scene_offset(changes[i].city,gmtime(&t))==changes[i].to);
+ }
+ const int sample_hour[]={11,21,3,8};
+ save.city=0;home();
+ for(int mode=0;mode<4;mode++){
+  test_utc=winter+sample_hour[mode]*3600;
+  char file[32];snprintf(file,sizeof file,"city0light%d.raw",mode);shot(file);
+  assert(a.window_light==mode);
+ }
+ // 04:59:59 -> 05:00 Tokyo. Repaint once without requiring a tap.
+ test_utc=winter+20*3600-1;render();assert(a.window_light==0);
+ test_utc++;a.t=4;assert(tick());render();assert(a.window_light==1);
+ a.t=9;assert(!tick());
+ test_utc=0;save=before;memcpy(&a,ui,sizeof a);
+}
+static void test_locations(void){
+ Saved before=save;unsigned char ui[sizeof a];memcpy(ui,&a,sizeof a);
+ tap(44,20);assert(a.page==CITIES);shot("city.raw");
+ save.follow=1;tap(242,400);assert(a.page==LOCATE&&locating()&&starts==1);shot("locating.raw");
+ // A touch where Dongguan would be in the fallback grid must not select it.
+ tap(74,124);assert(a.page==LOCATE&&save.city==7&&save.follow);
+ response=LOC_CLOCK;tick();assert(a.locating==LOC_CLOCK);tap(74,124);assert(a.page==LOCATE);
+ response=LOC_REQUEST;tick();assert(a.locating==LOC_REQUEST);
+ test_lat=2302;test_lon=11375;response=LOC_OK;tick();
+ assert(a.page==HOME&&save.city==8&&!save.follow&&strstr(a.line,"广州"));shot("matched.raw");
+ card(0,HOME);order(false);done();assert(save.city==8&&save.place[0]==9);
+ // Neither cancellation nor a late reply after a timeout may change the scene.
+ tap(44,20);tap(230,408);test_lat=2254;test_lon=11406;response=LOC_OK;
+ a.down=1;tick();assert(a.page==LOCATE);a.down=0;tap(220,400);tick();
+ assert(a.page==CITIES&&save.city==8&&!locating());
+ tap(230,408);a.t+=LOC_TIMEOUT_MS/200;tick();assert(a.locating==LOC_ERROR);
+ response=LOC_OK;tick();assert(a.page==LOCATE&&save.city==8&&a.locating==LOC_ERROR);
+ tap(364,400);assert(starts==4&&locating());response=LOC_OK;tick();assert(a.page==HOME&&save.city==7);
+ // Offline and unconfigured networks still allow the manual and coordinate paths.
+ tap(44,20);tap(230,408);response=LOC_OFFLINE;tick();
+ assert(a.page==LOCATE&&a.locating==LOC_OFFLINE);shot("offline.raw");
+ tap(74,124);assert(a.page==HOME&&save.city==8);
+ tap(44,20);tap(230,408);response=LOC_CONFIG;tick();assert(a.locating==LOC_CONFIG);render();
+ tap(74,400);assert(a.location==1);tap(364,400);assert(a.locating==LOC_SEARCH&&!a.location);
+ response=LOC_ERROR;tick();tap(220,400);assert(a.page==GEO);
+ strcpy(a.coords[0],"22.54");strcpy(a.coords[1],"114.06");tap(345,400);assert(save.city==7&&a.page==HOME);
+ // Each new city works in the picker, via automatic matching, and after a reload.
+ int seen[SCENE_COUNT]={0};
+ for(int k=0;k<SCENE_COUNT;k++){
+  int id=cityOrder[k];assert(id>=0&&id<SCENE_COUNT&&!seen[id]++);
+  const Place *p=&scene_coords[id];
+  assert(!strcmp(p->name,cities[id])&&nearest_scene(p->lat,p->lon)==id);
+  tap(44,20);tap(88+k%4*101,107+k/4*47);assert(a.page==HOME&&save.city==id&&!save.follow);
+  if(id<ORIGINAL_SCENES)continue;
+  char file[32];snprintf(file,sizeof file,"city%d.raw",id);shot(file);
+  tap(44,20);tap(84,113);assert(save.city==7);
+  tap(44,20);tap(230,408);test_lat=p->lat;test_lon=p->lon;response=LOC_OK;tick();
+  assert(a.page==HOME&&save.city==id);
+  card(0,HOME);order(false);done();assert(save.place[save.total-1]==id+1);
+  Saved archive=save;save=before;assert(load_archive(&archive,sizeof archive));
+  assert(save.city==id&&!save.follow&&save.place[0]==9&&save.place[save.total-1]==id+1);
+ }
+ Saved invalid=save;invalid.city=SCENE_COUNT;assert(!load_archive(&invalid,sizeof invalid));
+ save=before;memcpy(&a,ui,sizeof a);
+}
 int main(void){
  fb=malloc(480*480*2);setup();assert(images&&fb);tap(200,160);assert(a.page==HOME);
  SavedV1 legacy={.tag=0x544e3031,.total=2,.last=430,.city=7,.heart=70,.wins=2,.story=6};legacy.ids[0]=9;legacy.ids[1]=429;legacy.tastes[17]=6;
@@ -12,10 +105,7 @@ int main(void){
  Saved current=save;assert(load_archive(&current,sizeof current));
  save.follow=1;save.seen=17;save.chatCount=4;clear_test_data();
  assert(save.tag==0x544e3032&&save.city==7&&save.follow&&save.heart==55&&!save.total&&!save.wins&&!save.seen&&!save.chatCount&&!save.tastes[17]&&!save.last&&!save.ids[1]);save.follow=0;
- tap(44,20);assert(a.page==CITIES);shot("city.raw");
- tap(242,400);assert(a.page==LOCATE);tap(74,124);assert(a.page==HOME&&save.city==8);
- tap(44,20);tap(230,408);tap(364,400);assert(a.page==LOCATE&&a.locating==LOC_SEARCH);tick();assert(a.locating==LOC_OFFLINE);shot("offline.raw");tap(220,400);assert(a.page==GEO);
- strcpy(a.coords[0],"22.54");strcpy(a.coords[1],"114.06");tap(345,400);assert(save.city==7&&a.page==HOME);
+ test_lighting();test_locations();
  tap(44,20);tap(252,329);assert(save.follow);card(0,HOME);tap(300,444);assert(save.city==3);done();tap(414,347);assert(!save.total);
  tap(44,20);tap(84,113);assert(!save.follow&&save.city==7);
  tap(69,427);assert(a.page==GAME);tap(70,183);assert(a.page==ALBUM);shot("album.raw");

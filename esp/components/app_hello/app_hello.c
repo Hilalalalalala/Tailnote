@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdbool.h>
+#include <time.h>
 #include "db.h"
 #include "pictures.h"
 #include "letters.h"
@@ -35,16 +36,19 @@ enum Page {HOME,INDEX,LIST,CARD,SHELF,CITIES,GAME,TALK,QUIZ,SCORE,PAIR,SEARCH,DE
 #define INK 0x412020
 #define RUST 0xa15532
 #define ROSE 0xf57c85
+// Scene indices are permanent. Older cabinet entries use index + 1, or 0 for unknown.
+enum { ORIGINAL_SCENES=13, SCENE_COUNT=sizeof cities/sizeof cities[0], LOC_TIMEOUT_MS=40000 };
+_Static_assert(sizeof welcome/sizeof welcome[0]==SCENE_COUNT,"Missing scene greeting");
 typedef struct {uint32_t tag;uint16_t ids[LIMIT],tastes[NUM],total,city,last,step,wins,story,heart;unsigned char won[56]; uint16_t seen,best; unsigned char place[LIMIT],chat[32],chatHead,chatCount,follow;} Saved;
 static Saved save;
 static struct {
  int page,cat,rows[NUM],n,index,first,cur,origin,top,detail;
  int pose,t,until,phase,started,tasting,level,undo;
- int64_t served_ms;
+ int64_t served_ms,scan_started_ms;
  int q,options[3],right,pick,story,answer,match[12],a,b,matched,moves,freeze;
  int sx,sy,x,y,down,album,seed,location,coord,invalid,warm,dragged,dragTop;
  LocationStatus locating;
- int cleaned,confirmFrom,award,companion,lastStage,chatStyle;
+ int cleaned,confirmFrom,award,companion,lastStage,chatStyle,window_light;
  char coords[2][12];
  char line[260],query[14];
 } a;
@@ -112,7 +116,7 @@ static void btn(int x,int y,int w,int h,const char *s,bool hot){
  int sz=h>=50?22:17;
  mid(x,y+(h-sz)/2-1,w,sz,hot?INK:GOLD,s);
 }
-static void say(const char *s,int pose,int ticks){snprintf(a.line,sizeof a.line,"%s",s);a.pose=pose;a.until=a.t+ticks;}
+static void say(const char *s,int pose,int ticks){snprintf(a.line,sizeof a.line,"%s",s);a.pose=pose;a.until=ticks?a.t+ticks:0;}
 static int count(int i){int n=0;for(int k=0;k<save.total;k++)n+=save.ids[k]==i;return n;}
 static void store(void){
 #ifdef ESP_PLATFORM
@@ -129,14 +133,14 @@ typedef struct {uint32_t tag;uint16_t ids[LIMIT],tastes[OLD_COUNT],total,city,la
 static bool load_archive(const void *data,size_t len){
  if(len==sizeof(SavedV1)){
   const SavedV1 *old=data;
-  if(old->tag!=0x544e3031||old->total>LIMIT||old->last>OLD_COUNT||old->city>=13)return false;
+  if(old->tag!=0x544e3031||old->total>LIMIT||old->last>OLD_COUNT||old->city>=ORIGINAL_SCENES)return false;
   for(int j=0;j<old->total;j++)if(old->ids[j]>=OLD_COUNT)return false;
   memcpy(save.ids,old->ids,sizeof old->ids);memcpy(save.tastes,old->tastes,sizeof old->tastes);
   save.total=old->total;save.city=old->city;save.last=old->last;save.step=old->step;
   save.wins=old->wins;save.story=old->story;save.heart=old->heart;memcpy(save.won,old->won,sizeof old->won);
  }else if(len==sizeof(Saved)){
   const Saved *s=data;
-  if(s->tag!=0x544e3032||s->total>LIMIT||s->last>NUM||s->city>=13||s->chatHead>=32||s->chatCount>32)return false;
+  if(s->tag!=0x544e3032||s->total>LIMIT||s->last>NUM||s->city>=SCENE_COUNT||s->chatHead>=32||s->chatCount>32)return false;
   for(int j=0;j<s->total;j++)if(s->ids[j]>=NUM)return false;
   save=*s;
  }else return false;
@@ -154,12 +158,16 @@ static int drink_city(int i){
  static const int themed[]={6,2,1,5,4,0};
  return d->cup<0?themed[i%6]:2;
 }
-static const int cityOrder[]={7,8,9,10,11,12,1,2,0,5,3,4,6};
+static const int cityOrder[]={7,8,2,13,10,1,11,16,9,12,15,17,14,19,18,21,0,5,20,3,4,6};
+_Static_assert(sizeof cityOrder/sizeof cityOrder[0]==SCENE_COUNT,"Missing scene button");
 typedef struct {const char *name;int lat,lon;} Place;
 static const Place scene_coords[]={
  {"东京",3567,13969},{"上海",3123,12147},{"香港",2232,11417},{"爱丁堡",5595,-319},{"巴黎",4886,235},{"京都",3501,13577},{"纽约",4071,-7401},
- {"深圳",2254,11406},{"广州",2313,11326},{"重庆",2956,10655},{"北京",3990,11641},{"杭州",3027,12016},{"成都",3057,10407}
+ {"深圳",2254,11406},{"广州",2313,11326},{"重庆",2956,10655},{"北京",3990,11641},{"杭州",3027,12016},{"成都",3057,10407},
+ {"澳门",2219,11354},{"厦门",2448,11809},{"长沙",2823,11294},{"南京",3206,11880},{"武汉",3059,11431},{"西安",3434,10894},{"青岛",3607,12038},
+ {"伦敦",5151,-13},{"吉隆坡",314,10169}
 };
+_Static_assert(sizeof scene_coords/sizeof scene_coords[0]==SCENE_COUNT,"Missing scene coordinates");
 static const Place nearby[]={
  {"东莞",2302,11375},{"珠海",2227,11358},{"惠州",2309,11442},{"佛山",2302,11312},{"中山",2252,11339},{"澳门",2219,11354},
  {"南宁",2282,10837},{"厦门",2448,11809},{"长沙",2823,11294},{"汕头",2335,11668},{"海口",2002,11035},{"三亚",1825,10951},
@@ -171,7 +179,7 @@ static const Place nearby[]={
 static int nearest_scene(int lat,int lon){
  const double unit=0.00017453292519943296;
  int best=0;double score=-2;
- for(int i=0;i<13;i++){
+ for(int i=0;i<SCENE_COUNT;i++){
   const Place *p=scene_coords+i;
   double s=sin(lat*unit)*sin(p->lat*unit)+cos(lat*unit)*cos(p->lat*unit)*cos((lon-p->lon)*unit);
   if(s>score){score=s;best=i;}
@@ -258,6 +266,13 @@ static void clear_test_once(void){
 }
 #endif
 static int64_t drink_clock_ms(void);
+static bool locating(void){
+ return a.locating==LOC_SEARCH||a.locating==LOC_CLOCK||a.locating==LOC_REQUEST;
+}
+static void start_location(void){
+ a.location=0;a.page=LOCATE;a.locating=LOC_SEARCH;a.scan_started_ms=drink_clock_ms();
+ scene_scan_start();
+}
 static void setup(void){
  save=(Saved){.tag=0x544e3032,.city=7,.heart=55};a.page=GUIDE;
 #ifdef ESP_PLATFORM
@@ -287,7 +302,7 @@ static void setup(void){
   bool first=nvs_get_u8(db,"scan111",&tried)==ESP_ERR_NVS_NOT_FOUND;
   bool run=first&&nvs_set_u8(db,"scan111",1)==ESP_OK&&nvs_commit(db)==ESP_OK;
   nvs_close(db);
-  if(run){a.page=LOCATE;scene_scan_start();a.locating=LOC_SEARCH;}
+  if(run)start_location();
  }
 #endif
 }
@@ -414,8 +429,91 @@ static void bar_glass(int type,int level){
   }
  }
 }
+// All transitions are in UTC. The Sunday on or after first_day is the
+// second Sunday for 8, and the last Sunday of March/October for 25.
+static bool past_sunday(const struct tm *utc,int month,int first_day,int hour){
+ if(utc->tm_mon+1!=month)return utc->tm_mon+1>month;
+ int sunday=utc->tm_mday-utc->tm_wday;
+ if(!utc->tm_wday&&utc->tm_hour<hour)sunday-=7;
+ return sunday>=first_day;
+}
+static int scene_offset(int city,const struct tm *utc){
+ switch(city){
+ case 0:case 5:return 9; // Tokyo, Kyoto
+ case 3:case 4:case 20: // Edinburgh, Paris, London
+  return (city==4)+(past_sunday(utc,3,25,1)&&!past_sunday(utc,10,25,1));
+ case 6: // New York
+  return -5+(past_sunday(utc,3,8,7)&&!past_sunday(utc,11,1,6));
+ default:return 8; // Mainland China, Hong Kong, Macao and Kuala Lumpur
+ }
+}
+#ifdef TAILNOTE_TEST_TIME
+static time_t test_utc;
+#endif
+static int scene_light(int city){
+#ifdef TAILNOTE_TEST_TIME
+ time_t now=test_utc;
+#else
+ time_t now=time(NULL);
+#endif
+ if(now<=1735689600)return 0; // Same clock validity threshold as location.c
+ struct tm utc;
+#ifdef ESP_PLATFORM
+ if(!gmtime_r(&now,&utc))return 0;
+#else
+ const struct tm *p=gmtime(&now);if(!p)return 0;utc=*p;
+#endif
+ int hour=(utc.tm_hour+scene_offset(city,&utc)+24)%24;
+ return hour<5||hour>=19?0:hour<9?1:hour<16?2:3;
+}
+// The shelf and counter are stored once. All other views contain just the window.
+// Decode directly into the display buffer. Temporary storage is one RGB565 palette.
+#define BAR_FRAME (CITY+7)
+_Static_assert(CITY_EXT+SCENE_COUNT-ORIGINAL_SCENES==CITY_DAY,"Unexpected scene count");
+_Static_assert(CITY_DAY+8==sizeof art/sizeof art[0],"Missing light variants");
+static uint16_t lit_colour(uint16_t c,int mode){
+ int r=(c>>11)*255/31,g=((c>>5)&63)*255/63,b=(c&31)*255/31;
+ int y=(3*r+6*g+b)/10;
+ // Retain ink outlines, lit windows and highlights when remapping the sky.
+ int k=min2(180,min2(y*4,2*(255-y)));
+ if(mode==1){r+=(k*(255-r))>>9;g+=(k*(189-g))>>9;b+=(k*(202-b))>>9;}
+ if(mode==2){r+=(k*(159-r))>>9;g+=(k*(222-g))>>8;b+=(k*(255-b))>>8;}
+ if(mode==3){r+=(k*(255-r))>>8;g+=(k*(129-g))>>9;b+=(k*(96-b))>>9;}
+ return (uint16_t)(((r>>3)<<11)|((g>>2)<<5)|(b>>3));
+}
+static void draw_window(int id,int mode){
+ // Bespoke sunlit scenes. Other cities use a per-time palette on the original scene.
+ const int day_city[]={7,8,18,21,20,3};
+ if(mode&&save.city==7){
+  id=CITY_DAY+(mode==1?6:mode==3?7:0);mode=0;
+ }else if(mode==1||mode==2){
+  for(int i=1;i<6;i++)if(save.city==day_city[i]){
+   id=CITY_DAY+i;if(mode==2)mode=0;break;
+  }
+ }
+ const struct Pic *frame=&art[BAR_FRAME],*p=&art[id];
+ const unsigned char *base=images+frame->pos,*src=images+p->pos;
+ const uint16_t *pal=(const uint16_t *)base,*orig=(const uint16_t *)src;
+ uint16_t light[256];
+ if(mode)for(int i=0;i<256;i++)light[i]=lit_colour(orig[i],mode);
+ for(int y=0;y<320;y++){
+  const unsigned char *bg=base+512+W*y;
+  uint16_t *dst=fb+y*W;
+  for(int x=0;x<(y>=230?W:72);x++)dst[x]=pal[bg[x]];
+  if(y>=230)continue;
+  const unsigned char *row=src+512+(id==BAR_FRAME?W*y+72:(y*p->h/230)*p->w);
+  // Protect the two lamps, mullions and shaker from the daylight grade.
+  int start=y<63?121:72,end=y<63?395:(y>=178?433:W);
+  for(int x=72,t=0;x<W;x++,t+=p->w){
+   int index=row[p->w==384?t/408:x-72];
+   dst[x]=(mode&&x>=start&&x<end&&(y<38||y>45)&&(x<354||x>360))?light[index]:orig[index];
+  }
+ }
+}
 static void bar(int pose,const char *message,const char *side,bool hide){
- picture(CITY+save.city,240,320,320);picture(CAT+pose,240,294,230);
+ int scene=save.city<ORIGINAL_SCENES?CITY+save.city:CITY_EXT+save.city-ORIGINAL_SCENES;
+ a.window_light=scene_light(save.city);
+ draw_window(scene,a.window_light);picture(CAT+pose,240,294,230);
  if(!hide&&a.cur>=0){
   if(!a.phase)a.level=drink_level(drink_clock_ms()-a.served_ms);
   const struct Drink *d=&drinks[a.cur];
@@ -606,6 +704,7 @@ static void goldCup(void){
 }
 
 static void render(void){
+ a.window_light=-1; // Only check for lighting changes while the window is visible.
  char buf[132];rect(0,0,480,480,BG);
  switch(a.page){
  case HOME:case GUIDE:
@@ -660,7 +759,7 @@ static void render(void){
   snprintf(buf,sizeof buf,"阿墨尝过 %d 次",save.tastes[i]);mid(248,376,207,17,RUST,buf);
   if(a.page==CARD){
    mid(0,440,46,24,GOLD,"<");btn(49,419,172,52,"摆上吧台",false);btn(227,419,201,52,full()?"已满 · 清空酒柜":"今天喝这个",true);mid(432,440,46,24,GOLD,">");
-  }else{if(save.place[a.detail]>0&&save.place[a.detail]<=13){
+  }else{if(save.place[a.detail]>0&&save.place[a.detail]<=SCENE_COUNT){
      snprintf(buf,sizeof buf,"%s窗景",cities[save.place[a.detail]-1]);mid(14,350,218,15,RUST,buf);}
     btn(21,416,133,46,"看酒卡",false);btn(161,416,158,46,"移除这次",false);btn(326,416,132,46,"回吧台",true);}
   break;}
@@ -683,19 +782,26 @@ static void render(void){
   btn(61,261,168,56,"保留",false);btn(249,261,168,56,"确认移除",true);break;
  case CITIES:
   snprintf(buf,sizeof buf,"窗外 · %s",cities[save.city]);modalBox(buf);
-  for(int k=0;k<13;k++){
+  for(int k=0;k<SCENE_COUNT;k++){
    int i=cityOrder[k];bool selected=!save.follow&&save.city==i;
-   btn(41+k%3*135,92+k/3*55,128,48,cities[i],selected);
+   btn(41+k%4*101,86+k/4*47,95,42,cities[i],selected);
   }
-  btn(176,312,263,48,"随饮品切换",save.follow);
-  btn(41,378,398,56,"按当前位置选最近场景",true);
+  btn(243,321,196,42,"随饮品切换",save.follow);
+  btn(41,375,398,56,"按当前位置选最近场景",true);
   break;
  case LOCATE:
-  modalBox("选择当前所在城市");
-  {const char *scanText[]={"选城市就近匹配窗景","正在扫描并连接已保存的 Wi-Fi","正在校准网络时间","按公网 IP 估算城市","已匹配最近场景","请先在 Vibe 中配置 Wi-Fi，或手选","未连上 Wi-Fi，请手选或重试","网络定位不可用，请手选或重试"};
+  if(locating()){
+   modalBox("正在定位");
+   picture(CAT+1,240,245,146);
+   mid(38,266,404,20,GOLD,a.locating==LOC_SEARCH?"正在连接 Wi-Fi":a.locating==LOC_CLOCK?"正在校准网络时间":"正在估算网络位置");
+   mid(38,305,404,17,0xf7c590,"定位成功后，自动锁定最近的窗景。");
+   btn(41,375,398,56,"取消，返回手选",false);
+   break;
+  }
+  modalBox("手动选择所在城市");
   if(a.locating==LOC_CONFIG)snprintf(buf,sizeof buf,"扫到 %d 个热点，请在 Vibe 配网",scene_network_count());
-  mid(33,84,414,16,0xf7c590,a.locating==LOC_CONFIG?buf:scanText[a.locating]);
-  if(a.cleaned)mid(30,438,420,13,GOLD,a.cleaned>0?"测试记录已清空":"清理未完成");}
+  mid(33,84,414,16,0xf7c590,a.locating==LOC_CONFIG?buf:a.locating==LOC_OFFLINE?"未连上 Wi-Fi，请手选或重试":"网络定位不可用，请手选或重试");
+  if(a.cleaned)mid(30,438,420,13,GOLD,a.cleaned>0?"测试记录已清空":"清理未完成");
   for(int j=0;j<18;j++)btn(41+j%3*135,114+j/3*44,128,40,nearby[j+a.location*18].name,false);
   btn(41,386,127,47,a.location?"上一页":"更多城市",false);btn(176,386,127,47,"经纬度",false);btn(311,386,127,47,"重新定位",true);break;
  case GEO:
@@ -818,7 +924,7 @@ static void back(void){
  case DETAIL:a.page=SHELF;break;
  case REMOVE:a.page=DETAIL;break;
  case GEO:a.page=LOCATE;break;
- case LOCATE:a.page=CITIES;break;
+ case LOCATE:a.locating=LOC_IDLE;a.page=CITIES;break;
  case PAIR:case QUIZ:case SCORE:case ALBUM:a.page=GAME;break;
  default:home();break;
  }
@@ -901,17 +1007,23 @@ static void touch(int x,int y,int dx,int dy){
   break;
  case CITIES:
   if(y<85){home();break;}
-  if(y>=372&&x>=39&&x<=442){a.location=0;a.page=LOCATE;scene_scan_start();a.locating=LOC_SEARCH;break;}
-  if(x>=41&&x<439&&y>=92&&y<360){
-   int col=(x-41)/135,row=(y-92)/55;
-   if(row==4&&col>=1){save.follow=1;if(a.cur>=0)save.city=drink_city(a.cur);store();home();say("下一杯，让窗外跟着香气旅行。",1,15);}
-   else if(row*3+col<13)follow_scene(cityOrder[row*3+col]);
+  if(x<41||x>=439)break;
+  if(y>=375&&y<431){start_location();break;}
+  if(x>=243&&y>=321&&y<363){
+   save.follow=1;if(a.cur>=0)save.city=drink_city(a.cur);store();home();say("下一杯，让窗外跟着香气旅行。",1,15);
+  }else if(y>=86&&y<363&&(x-41)%101<95&&(y-86)%47<42){
+   int k=(y-86)/47*4+(x-41)/101;
+   if(k<SCENE_COUNT)follow_scene(cityOrder[k]);
   }break;
  case LOCATE:
-  if(y<85){a.page=CITIES;break;}
+  if(y<85){back();break;}
+  if(locating()){
+   if(y>=375&&y<431&&x>=41&&x<439)back();
+   break;
+  }
   if(y>=380){
    if(x<171)a.location=!a.location;
-   else if(x>=307){scene_scan_start();a.locating=LOC_SEARCH;}
+   else if(x>=307)start_location();
    else{a.page=GEO;a.invalid=a.coord=0;memset(a.coords,0,sizeof a.coords);}
   }else if(y>=114&&y<378&&x>=41&&x<439){
    int n=a.location*18+(y-114)/44*3+(x-41)/135;const Place *p=&nearby[n];
@@ -992,13 +1104,17 @@ static void touch(int x,int y,int dx,int dy){
   break;}
  }
 }
-static bool tick(void){
+static bool tick_state(void){
  a.t++;
- if(a.page==LOCATE){
+ // Only accept results for the active scan. A cancelled or expired request may
+ // still finish in the Wi-Fi worker, but must never replace a manual choice.
+ if(a.page==LOCATE&&locating()&&!a.down){
   int lat=0,lon=0;LocationStatus status=scene_scan_poll(&lat,&lon);
+  if(status==LOC_IDLE||drink_clock_ms()-a.scan_started_ms>=LOC_TIMEOUT_MS)status=LOC_ERROR;
   if(status==LOC_OK){
+   a.locating=LOC_OK;
    follow_scene(nearest_scene(lat,lon));char m[100];
-   snprintf(m,sizeof m,a.cleaned>0?"测试记录已清空，按网络位置匹配到%s。":"按网络位置匹配到%s，可手动选择。",cities[save.city]);
+   snprintf(m,sizeof m,a.cleaned>0?"测试记录已清空，已锁定%s窗景。":"根据网络位置，已锁定%s窗景。",cities[save.city]);
    say(m,1,a.cleaned?150:26);return true;
   }
   if(a.locating!=status){a.locating=status;return true;}
@@ -1025,6 +1141,10 @@ static bool tick(void){
  if(a.until&&a.t>=a.until){say(welcome[save.city],0,0);return true;}
  if(a.t%51==0&&!a.until){a.pose=rng(2)?1:8;a.until=a.t+8;return true;}
  return a.t==a.undo||((save.seen&GOLD_CUP)&&a.t%3==0);
+}
+static bool tick(void){
+ // Run animations and location polling even at the instant the light changes.
+ return tick_state()||(a.window_light>=0&&a.t%5==0&&a.window_light!=scene_light(save.city));
 }
 #ifndef TEST_UI
 struct app_hello{esp_gsp_handle_t ui;void *timer;esp_gsp_err_t err;};
