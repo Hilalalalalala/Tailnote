@@ -97,12 +97,25 @@ static void test_locations(void){
  Saved invalid=save;invalid.city=SCENE_COUNT;assert(!load_archive(&invalid,sizeof invalid));
  save=before;memcpy(&a,ui,sizeof a);
 }
+static void test_menu_navigation(void){
+ Saved before=save;unsigned char ui[sizeof a];memcpy(ui,&a,sizeof a);
+ assert(a.page==GUIDE);shot("guide.raw");tap(200,160);assert(a.page==HOME);
+ touch(80,200,220,0);assert(a.page==SHELF);touch(380,200,-220,0);assert(a.page==HOME);
+ touch(380,200,-220,0);assert(a.page==INDEX);
+ tap(240,28);assert(a.page==INDEX);
+ tap(90,28);assert(a.page==HOME);
+ touch(380,200,-220,0);tap(390,28);assert(a.page==CARD&&a.origin==INDEX);
+ tap(260,28);assert(a.page==INDEX);touch(80,200,220,0);assert(a.page==HOME);
+ tap(69,427);tap(230,405);assert(a.page==GUIDE);tap(200,160);assert(a.page==HOME);
+ assert(!memcmp(&before,&save,sizeof save));
+ memcpy(&a,ui,sizeof a);
+}
 int main(void){
- fb=malloc(480*480*2);setup();assert(images&&fb);tap(200,160);assert(a.page==HOME);
+ fb=malloc(480*480*2);setup();assert(images&&fb);test_menu_navigation();tap(200,160);assert(a.page==HOME);
  SavedV1 legacy={.tag=0x544e3031,.total=2,.last=430,.city=7,.heart=70,.wins=2,.story=6};legacy.ids[0]=9;legacy.ids[1]=429;legacy.tastes[17]=6;
  assert(load_archive(&legacy,sizeof legacy)&&save.ids[1]==429&&save.heart==70&&save.last==430&&save.tastes[17]==6);
  legacy.ids[0]=430;assert(!load_archive(&legacy,sizeof legacy));
- Saved current=save;assert(load_archive(&current,sizeof current));
+ Saved current=save;a.page=GUIDE;assert(load_archive(&current,sizeof current)&&a.page==HOME);
  save.follow=1;save.seen=17;save.chatCount=4;clear_test_data();
  assert(save.tag==0x544e3032&&save.city==7&&save.follow&&save.heart==55&&!save.total&&!save.wins&&!save.seen&&!save.chatCount&&!save.tastes[17]&&!save.last&&!save.ids[1]);save.follow=0;
  test_lighting();test_locations();

@@ -723,7 +723,8 @@ static void render(void){
   }
   break;
  case INDEX:
-  snprintf(buf,sizeof buf,"酒单    ·    %d 款",NUM);title(buf,"随手翻翻");
+  title("","随手翻翻");btn(24,8,136,41,"回吧台",false);
+  snprintf(buf,sizeof buf,"%d 款",NUM);mid(160,18,160,20,GOLD,buf);
   rect(10,70,460,346,PAPER);rect(236,70,8,346,0xcda471);
   for(int c=0;c<14;c++){
    int x=c<7?20:250,y=76+c%7*48,n=0,first=-1;
@@ -968,7 +969,7 @@ static void touch(int x,int y,int dx,int dy){
   break;
  case INDEX:
   a.query[0]=0;
-  if(y<60){if(x>305)card(rng(NUM),INDEX);else home();}
+  if(y<60){if(x>305)card(rng(NUM),INDEX);else if(x<175)home();}
   else if(y>416){list(-1);if(x>240)a.page=SEARCH;}
   else list(x/240*7+min2(6,max2(0,(y-76)/48)));
   break;
