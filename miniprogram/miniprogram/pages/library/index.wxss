@@ -1,0 +1,16 @@
+.filter{position:sticky;top:0;z-index:3;background:#221310;padding:18rpx 0 0}
+.search{margin:0 36rpx;border-radius:10rpx;background:#39231c;padding:0 26rpx}
+.search input{height:82rpx;margin-left:14rpx;font-size:29rpx}
+.categories{white-space:nowrap;border-bottom:1rpx solid #ffffff0d}
+.cat{display:inline-block;margin:0 22rpx;padding:32rpx 0 20rpx;color:#d3b89d;font-size:29rpx}
+.cat:first-child{margin-left:40rpx}
+.cat:last-child{margin-right:40rpx}
+.active{color:#ffc182;font-weight:600;box-shadow:inset 0 -5rpx #ffc182}
+.list{padding-top:24rpx}
+.tally{font-size:24rpx;margin:6rpx 0}
+.item{padding:24rpx 0}
+.thumb{height:148rpx;width:111rpx;margin-right:32rpx}
+.item .meta{margin-top:3rpx}
+.item .action{margin:0 -16rpx 0 10rpx}
+.flavor{font-size:25rpx;color:#7c3f1a;margin-top:12rpx}
+.search input,.search button{color:#ffe8be}

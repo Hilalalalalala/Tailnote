@@ -1,0 +1,78 @@
+<swiper class="rooms" current="{{slide}}" bindchange="swipe" duration="360">
+  <swiper-item>
+    <view class="world cabinet" bindtouchstart="touch" bindtouchend="release">
+      <image class="full" mode="scaleToFill" webp="{{true}}" src="/assets/shelf.webp"/>
+      <view class="cabtitle" style="top:{{top}}px;height:{{height}}px" bindtap="toggle">{{bookmarks ? '我的收藏' : '全馆酒柜'}} ﹀</view>
+      <view class="shelf" wx:for="{{shelves}}" wx:key="row" style="bottom:{{72.1 - index*15.98}}%">
+        <view class="bottle" wx:for="{{item.ids}}" wx:for-item="id" wx:key="*this" data-id="{{id}}" bindtap="open" hover-class="pressed">
+          <image mode="aspectFit" webp="{{true}}" src="/assets/drinks/{{id}}.webp"/>
+        </view>
+      </view>
+      <view class="vacant" wx:if="{{bookmarks ? !stars : false}}" bindtap="toggle">收藏还是空的 · 回到全馆</view>
+      <view class="cabnav" >
+        <view bindtap="prev" class="side">‹ 上一柜</view>
+        <view bindtap="toggle" class="center">{{bookmarks ? '全馆' : '收藏 ' + stars}}　{{number}} / {{total}}</view>
+        <view bindtap="next" class="side">下一柜 ›</view>
+      </view>
+      <view bindtap="bar" class="return" style="top:{{top + height}}px">吧台 ›</view>
+    </view>
+  </swiper-item>
+  <swiper-item>
+    <view class="world bar">
+      <image class="full" src="/assets/room.webp" webp="{{true}}" mode="scaleToFill"/>
+      <image wx:if="{{scene !== 'room'}}" class="window" src="/assets/{{scene}}.webp" webp="{{true}}" mode="aspectFill"/>
+      <view class="shadow"></view>
+      <view class="location" style="top:{{top}}px;height:{{height}}px" bindtap="city"><image src="/assets/pin.png"/>{{city}} ﹀</view>
+      <view class="host" bindtap="pet" bindlongpress="choose" aria-label="{{host.name}}">
+        <view wx:if="{{!shift}}" class="cat"><image class="sheet" src="/assets/amo.webp" webp="{{true}}" mode="scaleToFill" style="left:{{x}}%;top:{{y}}%;"/></view>
+        <image wx:else class="person" src="/assets/host{{shift}}.webp" webp="{{true}}" mode="aspectFit"/>
+      </view>
+      <view class="speech" bindtap="pet">
+        <view class="who">✦　{{host.name}}　✦</view>
+        <text class="line">{{line}}</text>
+      </view>
+      <view class="objects">
+        <view bindtap="journal" class="prop" hover-class="pressed"><image src="/assets/diary.webp" webp="{{true}}" mode="aspectFit"/>手记</view>
+        <view class="centerpiece">
+          <image bindtap="open" data-id="{{pick.id}}" src="/assets/drinks/{{pick.id}}.webp" webp="{{true}}" mode="aspectFit"/>
+          <view class="pickname" bindtap="another">{{pick.name}} ↻</view>
+        </view>
+        <view bindtap="choose" class="prop" hover-class="pressed"><image src="/assets/bell.webp" webp="{{true}}" mode="aspectFit"/>换班</view>
+      </view>
+      <view class="directions">
+        <view bindtap="wall">‹　酒柜</view><text>◇　◆　◇</text><view bindtap="menu">酒单　›</view>
+      </view>
+    </view>
+  </swiper-item>
+  <swiper-item>
+    <view class="world menu">
+      <image class="full" src="/assets/room.webp" webp="{{true}}" mode="scaleToFill"/>
+      <view class="shadow"></view>
+      <view bindtap="bar" class="back" style="top:{{top}}px;height:{{height}}px">‹　吧台</view>
+      <view class="book" style="top:{{top + height + 15}}px">
+        <view class="booktitle">✧　尾 调 酒 单　✧</view>
+        <view class="chapter" wx:for="{{chapters}}" wx:key="name" bindtap="library" data-name="{{item.name}}" hover-class="pressed">
+          <image src="/assets/drinks/{{item.id}}.webp" webp="{{true}}" mode="aspectFit"/><text>{{item.name}}</text><view class="leader"></view><text class="quantity">{{item.count}}</text>
+        </view>
+        <view class="searchlink" bindtap="library">查整本酒单　⌕</view>
+      </view>
+    </view>
+  </swiper-item>
+</swiper>
+<view wx:if="{{chooser}}" class="curtain">
+  <view class="castTitle">今 夜 谁 值 班</view>
+  <swiper class="cast" current="{{audition}}" bindchange="hostSwipe" circular="{{true}}">
+    <swiper-item wx:for="{{hosts}}" wx:key="name">
+      <view class="portrait">
+        <image wx:if="{{index}}" class="full" mode="aspectFit" webp="{{true}}" src="/assets/host{{index}}.webp"/>
+        <image wx:else class="sheet" mode="scaleToFill" webp="{{true}}" src="/assets/amo.webp"/>
+      </view>
+      <view class="castname">{{item.name}}</view><view class="talent">{{item.special}}</view>
+      <view class="sample">{{item.lines[0]}}</view>
+    </swiper-item>
+  </swiper>
+  <view class="prevhost" bindtap="previousHost">‹</view>
+  <view class="nexthost" bindtap="nextHost">›</view>
+  <view class="choose" bindtap="changeHost">让{{hosts[audition].name}}值班</view>
+  <view class="close" bindtap="close">返回吧台</view>
+</view>

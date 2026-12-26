@@ -1,0 +1,33 @@
+<view wx:if="{{item}}" class="wrap detail">
+  <view class="spot" style="background:radial-gradient(ellipse closest-side,{{tone}}48,transparent)">
+    <image mode="aspectFit" webp="{{true}}" src="/assets/drinks/{{item.id}}.webp"/>
+  </view>
+  <view class="row">
+    <view class="grow"><view class="gold small">{{item.category}}</view><view class="title">{{item.name}}</view></view>
+    <button class="action" bindtap="favorite" disabled="{{blocked}}" aria-label="{{favorite ? '取消收藏' : '收藏到酒柜'}}">
+      <image class="heart" src="/assets/{{favorite ? 'heart-on' : 'heart'}}.png"/>
+    </button>
+  </view>
+  <view class="meta">{{item.en}}</view>
+  <view class="flavor hair">{{item.flavor}}</view>
+  <view class="info"><text class="meta">{{item.mix ? '配方' : '产地'}}</text><text class="grow">{{item.info}}</text></view>
+  <view class="info"><text class="meta">{{item.mix ? '做法' : '类型'}}</text><text class="grow">{{item.detail}}</text></view>
+  <view class="unit" wx:if="{{item.mix}}">液体默认单位为毫升</view>
+  <view class="notes">
+    <view wx:if="{{blocked}}" class="danger">本机手记暂时不可用</view>
+    <block wx:elif="{{editing}}">
+      <view class="row"><view class="subtitle">风味手记</view><button class="meta action" bindtap="cancel">取消</button></view>
+      <textarea focus="{{editing}}" value="{{note}}" placeholder="记下香气、口感和回味……" placeholder-style="color:#989ba9" maxlength="300" bindinput="type" cursor-spacing="96"/>
+      <view class="row meta"><text>仅保存在本机</text><text>{{note.length}} / 300</text></view>
+      <button class="primary" bindtap="save" disabled="{{saved === note}}">保存手记</button>
+      <button wx:if="{{saved}}" class="danger delete" bindtap="remove">删除手记</button>
+    </block>
+    <block wx:elif="{{saved}}">
+      <view class="row"><view class="subtitle">我的手记</view><button class="gold action" bindtap="edit">编辑</button></view>
+      <view class="note">{{saved}}</view>
+    </block>
+    <button wx:else class="primary" bindtap="edit">写手记</button>
+  </view>
+  <view wx:if="{{item.category !== '无酒精'}}" class="hint">未成年人请勿饮酒 · 酒后勿驾车</view>
+</view>
+<view wx:else class="empty">未找到这条饮品资料<button class="primary" bindtap="home">回到首页</button></view>

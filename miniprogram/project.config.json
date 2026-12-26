@@ -1,0 +1,12 @@
+{
+  "description": "尾调 · 风味手记",
+  "compileType": "miniprogram",
+  "projectname": "Tailnote",
+  "miniprogramRoot": "miniprogram/",
+  "appid": "touristappid",
+  "setting": {
+    "es6": true,
+    "minified": true,
+    "urlCheck": true
+  }
+}

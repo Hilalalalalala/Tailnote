@@ -1,0 +1,26 @@
+<view class="filter">
+  <view class="row search">
+    <image class="icon" src="/assets/search.png"/>
+    <input class="grow" value="{{query}}" placeholder="搜索饮品、原料或风味" placeholder-style="color:#9195a5" bindinput="type" maxlength="60" confirm-type="search"/>
+    <button class="meta action" bindtap="clear" wx:if="{{query}}">清除</button>
+  </view>
+  <scroll-view scroll-x="{{true}}" enhanced="{{true}}" show-scrollbar="{{false}}" class="categories" scroll-left="{{offset}}" bindscroll="scroll">
+    <view wx:for="{{categories}}" wx:key="*this" class="cat {{category === item ? 'active' : ''}}" bindtap="choose" data-name="{{item}}">{{item}}</view>
+  </scroll-view>
+</view>
+<view class="wrap list">
+  <view class="row meta tally"><text>{{category}} · {{count}} 款</text><text wx:if="{{category !== '全部'}}" bindtap="clear">重置</text></view>
+  <view wx:if="{{!count}}" class="empty">没有找到匹配的饮品<button class="primary" bindtap="clear">查看全部</button></view>
+  <view class="row hair item" wx:for="{{items}}" wx:key="id" data-id="{{item.id}}" bindtap="open" hover-class="pressed">
+    <image class="thumb" mode="aspectFit" lazy-load="{{true}}" src="/assets/drinks/{{item.id}}.webp" webp="{{true}}"/>
+    <view class="grow">
+      <view class="subtitle ellipsis">{{item.name}}</view>
+      <view class="meta ellipsis">{{item.en}}</view>
+      <view class="flavor ellipsis">{{item.flavor}}</view>
+    </view>
+    <button class="action" data-id="{{item.id}}" catchtap="favorite" aria-label="{{stars[item.id] ? '取消收藏' : '收藏'}}">
+      <image class="icon" src="/assets/{{stars[item.id] ? 'heart-on' : 'heart'}}.png"/>
+    </button>
+  </view>
+  <button class="hint action" wx:if="{{count > items.length}}" bindtap="more">加载更多</button>
+</view>

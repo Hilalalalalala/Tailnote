@@ -1,0 +1,5 @@
+.entry{padding:42rpx 0}
+.entry image{width:106rpx;height:142rpx;margin-left:32rpx}
+.entry .meta{color:#875731;font-size:24rpx}
+.entry .subtitle{margin:12rpx 0;font-size:35rpx}
+.note{color:#673c28;font-size:28rpx;overflow:hidden;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;word-break:break-all;white-space:pre-wrap}

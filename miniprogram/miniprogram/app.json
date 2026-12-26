@@ -1,0 +1,6 @@
+{
+  "pages":["pages/home/index","pages/library/index","pages/journal/index","pages/detail/index"],
+  "window":{"navigationBarTitleText":"尾调","navigationBarBackgroundColor":"#221310","navigationBarTextStyle":"white","backgroundColor":"#160e0c","backgroundTextStyle":"light"},
+  "sitemapLocation":"sitemap.json",
+  "lazyCodeLoading":"requiredComponents"
+}

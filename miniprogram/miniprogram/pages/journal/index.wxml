@@ -1,0 +1,17 @@
+<view class="wrap">
+  <view class="row"><view class="meta">{{items.length}} 条手记 · 仅本机</view><button class="action" aria-label="关于与数据设置" bindtap="settings"><image class="icon" src="/assets/more.png"/></button></view>
+  <view class="empty" wx:if="{{failed}}">手记暂时打不开<button class="primary" bindtap="refresh">重试</button></view>
+  <view class="empty" wx:elif="{{!items.length}}">
+    <image src="/assets/diary.webp" webp="{{true}}" mode="aspectFit"/>
+    <view class="subtitle">还没有手记</view>
+    <button class="primary" bindtap="library">翻酒单，写手记</button>
+  </view>
+  <view wx:for="{{items}}" wx:key="id" class="row entry hair" data-id="{{item.id}}" bindtap="open" hover-class="pressed">
+    <view class="grow">
+      <view class="meta">{{item.date}}　·　{{item.category}}</view>
+      <view class="subtitle">{{item.name}}</view>
+      <view class="note">{{item.note}}</view>
+    </view>
+    <image src="/assets/drinks/{{item.id}}.webp" mode="aspectFit" webp="{{true}}" lazy-load="{{true}}"/>
+  </view>
+</view>
