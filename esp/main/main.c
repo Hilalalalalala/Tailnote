@@ -59,6 +59,6 @@ void app_main(void)
     ESP_ERROR_CHECK(app_hello_create(application.ui, &application.controller));
     /* GSP retains the callback context. Device UI/controller live until reboot;
      * teardown requires quiescing GSP before app_hello_destroy(), then closing UI. */
-    ESP_LOGI(TAG, "Tailnote ready - 430 labels");
+    ESP_LOGI(TAG, "Tailnote ready - 1618 labels");
 }
 

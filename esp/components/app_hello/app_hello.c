@@ -1,5 +1,6 @@
 // Tailnote, 480x480. Shared by the board, GSP host and the headless interaction test.
 #include <stdint.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -7,6 +8,7 @@
 #include "db.h"
 #include "pictures.h"
 #include "letters.h"
+#include "location.h"
 #ifndef TEST_UI
 #include "app_hello.h"
 #include "bundle_gsp.h"
@@ -18,7 +20,7 @@ extern const unsigned char images[] asm("_binary_pictures_bin_start");
 #else
 static unsigned char *images;
 #endif
-enum Page {HOME,INDEX,LIST,CARD,SHELF,CITIES,GAME,TALK,QUIZ,SCORE,PAIR,SEARCH,DETAIL,CHOOSE,GUIDE,ALBUM,NOTES};
+enum Page {HOME,INDEX,LIST,CARD,SHELF,CITIES,GAME,TALK,QUIZ,SCORE,PAIR,SEARCH,DETAIL,CHOOSE,GUIDE,ALBUM,NOTES,ACT,REACT,DIARY,HEART,REMOVE,LOCATE,GEO};
 #define LIMIT 1024
 #define W 480
 #define BG 0x1d1620
@@ -28,13 +30,15 @@ enum Page {HOME,INDEX,LIST,CARD,SHELF,CITIES,GAME,TALK,QUIZ,SCORE,PAIR,SEARCH,DE
 #define INK 0x412020
 #define RUST 0xa15532
 #define ROSE 0xf57c85
-typedef struct {uint32_t tag;uint16_t ids[LIMIT],tastes[NUM],total,city,last,step,wins,story,heart;unsigned char won[56];} Saved;
+typedef struct {uint32_t tag;uint16_t ids[LIMIT],tastes[NUM],total,city,last,step,wins,story,heart;unsigned char won[56]; uint16_t seen,best; unsigned char place[LIMIT],chat[32],chatHead,chatCount,follow;} Saved;
 static Saved save;
 static struct {
  int page,cat,rows[NUM],n,index,first,cur,origin,top,detail;
  int pose,t,until,phase,started,tasting,level,undo,glasses;
  int q,options[3],right,pick,story,answer,match[12],a,b,matched,moves,freeze;
- int sx,sy,x,y,down,album,seed;
+ int sx,sy,x,y,down,album,seed,location,coord,invalid,warm,dragged,dragTop;
+ LocationStatus locating;
+ char coords[2][12];
  char line[260],query[14];
 } a;
 static uint16_t *fb;
@@ -106,19 +110,109 @@ static int count(int i){int n=0;for(int k=0;k<save.total;k++)n+=save.ids[k]==i;r
 static void store(void){
 #ifdef ESP_PLATFORM
  nvs_handle_t db;if(nvs_open("tailnote",NVS_READWRITE,&db)!=ESP_OK){say("这次只存在内存里。",3,25);return;}
- esp_err_t e=nvs_set_blob(db,"bar",&save,sizeof save);if(e==ESP_OK)e=nvs_commit(db);nvs_close(db);
+ esp_err_t e=nvs_set_blob(db,"bar2",&save,sizeof save);if(e==ESP_OK)e=nvs_commit(db);nvs_close(db);
  if(e!=ESP_OK)say("记录未保存，请检查存储。",3,25);
 #endif
 }
+static void home(void);
+
+// The 1.0 records used a fixed 430-entry taste array. Preserve IDs and journal order.
+#define OLD_COUNT 430
+typedef struct {uint32_t tag;uint16_t ids[LIMIT],tastes[OLD_COUNT],total,city,last,step,wins,story,heart;unsigned char won[56];} SavedV1;
+static bool load_archive(const void *data,size_t len){
+ if(len==sizeof(SavedV1)){
+  const SavedV1 *old=data;
+  if(old->tag!=0x544e3031||old->total>LIMIT||old->last>OLD_COUNT||old->city>=13)return false;
+  for(int j=0;j<old->total;j++)if(old->ids[j]>=OLD_COUNT)return false;
+  memcpy(save.ids,old->ids,sizeof old->ids);memcpy(save.tastes,old->tastes,sizeof old->tastes);
+  save.total=old->total;save.city=old->city;save.last=old->last;save.step=old->step;
+  save.wins=old->wins;save.story=old->story;save.heart=old->heart;memcpy(save.won,old->won,sizeof old->won);
+ }else if(len==sizeof(Saved)){
+  const Saved *s=data;
+  if(s->tag!=0x544e3032||s->total>LIMIT||s->last>NUM||s->city>=13||s->chatHead>=32||s->chatCount>32)return false;
+  for(int j=0;j<s->total;j++)if(s->ids[j]>=NUM)return false;
+  save=*s;
+ }else return false;
+ a.page=HOME;return true;
+}
+static int drink_city(int i){
+ const struct Drink *d=&drinks[i];
+ if(strstr(d->info,"苏格兰")||strstr(d->info,"爱尔兰"))return 3;
+ if(strstr(d->info,"日本"))return d->category==12?5:0;
+ if(strstr(d->info,"法国")||d->category==7||d->category==4)return 4;
+ if(strstr(d->info,"中国"))return 1;
+ if(strstr(d->info,"美国"))return 6;
+ static const int themed[]={6,2,1,5,4,0};
+ return d->cup<0?themed[i%6]:2;
+}
+static const int cityOrder[]={7,8,9,10,11,12,1,2,0,5,3,4,6};
+typedef struct {const char *name;int lat,lon;} Place;
+static const Place scene_coords[]={
+ {"东京",3567,13969},{"上海",3123,12147},{"香港",2232,11417},{"爱丁堡",5595,-319},{"巴黎",4886,235},{"京都",3501,13577},{"纽约",4071,-7401},
+ {"深圳",2254,11406},{"广州",2313,11326},{"重庆",2956,10655},{"北京",3990,11641},{"杭州",3027,12016},{"成都",3057,10407}
+};
+static const Place nearby[]={
+ {"东莞",2302,11375},{"珠海",2227,11358},{"惠州",2309,11442},{"佛山",2302,11312},{"中山",2252,11339},{"澳门",2219,11354},
+ {"南宁",2282,10837},{"厦门",2448,11809},{"长沙",2823,11294},{"汕头",2335,11668},{"海口",2002,11035},{"三亚",1825,10951},
+ {"苏州",3130,12059},{"南京",3206,11880},{"宁波",2987,12155},{"无锡",3149,12031},{"温州",2800,12070},{"武汉",3059,11431},
+ {"西安",3434,10894},{"昆明",2504,10271},{"贵阳",2658,10671},{"郑州",3475,11362},{"福州",2608,11930},{"台北",2503,12156},
+ {"天津",3912,11720},{"青岛",3607,12038},{"济南",3665,11712},{"大连",3891,12161},{"沈阳",4181,12343},{"哈尔滨",4575,12664},
+ {"合肥",3182,11723},{"南昌",2868,11586},{"太原",3787,11255},{"拉萨",2965,9114},{"兰州",3606,10383},{"乌鲁木齐",4383,8762}
+};
+static int nearest_scene(int lat,int lon){
+ const double unit=0.00017453292519943296;
+ int best=0;double score=-2;
+ for(int i=0;i<13;i++){
+  const Place *p=scene_coords+i;
+  double s=sin(lat*unit)*sin(p->lat*unit)+cos(lat*unit)*cos(p->lat*unit)*cos((lon-p->lon)*unit);
+  if(s>score){score=s;best=i;}
+ }
+ return best;
+}
+static const char *const faceName[]={"微醺","眯眼笑","酸到眯眼","星星眼","辛香上头","犯困","精神满格","转圈圈","碰爪","害羞","摇壶","擦杯"};
+static const int facePose[]={3,1,5,6,5,4,2,3,2,3,7,8};
+static const char *const faceLine[]={
+ "咦，窗外怎么有两座塔？嗝……这件事不许写进手记。","舒服。我的胡子都翘起来了。","柠檬偷袭！我的鼻子都快缩进去了。",
+ "这里面装了好多小星星。能捞一颗给我吗？","阿嚏！刚才那是胡椒，还是我的胡子在挠鼻子？","我没睡着，只是把眼睛放下来歇一会儿……",
+ "现在我能听见第三条街上那盏灯在响。","哎，星星怎么还在转？我先趴一会儿。","来，碰个爪。你今天辛苦啦。","别看啦，耳朵尖都红了。","听到冰块了吗？这首曲子叫作下班。","擦到能照见你的笑脸，就算干净啦。"
+};
+static int reaction(int i){
+ static const int special[]={0,1,4,1,0,2,3,7,2,7,3,0,6,3};
+ if(i<14)return special[i];
+ const char *f=drinks[i].flavor;
+ if(strstr(f,"烟熏")||strstr(f,"泥煤"))return 0;
+ if(strstr(f,"酸")||strstr(f,"青柠")||strstr(f,"柠檬"))return 2;
+ if(strstr(f,"气泡")||strstr(f,"清爽"))return 3;
+ if(strstr(f,"胡椒")||strstr(f,"姜")||strstr(f,"香料"))return 4;
+ if(strstr(f,"咖啡"))return 6;
+ if(strstr(f,"奶油")||strstr(f,"杏仁"))return 5;
+ if(strstr(f,"草本")||strstr(f,"微苦"))return 7;
+ return 1;
+}
+static void select_face(int k){
+ a.page=ACT;a.album=k;save.seen|=1u<<k;store();say(faceLine[k],facePose[k],0);
+}
+static void follow_scene(int i){save.city=i;save.follow=0;store();home();}
+static void remove_entry(void){
+ if(a.detail<0||a.detail>=save.total)return;
+ int j=a.detail;
+ memmove(save.ids+j,save.ids+j+1,(save.total-j-1)*sizeof(save.ids[0]));
+ memmove(save.place+j,save.place+j+1,save.total-j-1);
+ save.total--;save.ids[save.total]=0;save.place[save.total]=0;
+ a.undo=0;a.page=SHELF;a.top=min2(a.top,max2(0,((save.total+7)/8-3)*97));store();
+}
+
+
 static void setup(void){
- save=(Saved){.tag=0x544e3031,.city=7,.heart=55};a.page=GUIDE;
+ save=(Saved){.tag=0x544e3032,.city=7,.heart=55};a.page=GUIDE;
 #ifdef ESP_PLATFORM
  nvs_handle_t db;
  if(nvs_open("tailnote",NVS_READONLY,&db)==ESP_OK){
   Saved *loaded=malloc(sizeof(Saved));size_t n=sizeof save;
-  if(loaded&&nvs_get_blob(db,"bar",loaded,&n)==ESP_OK&&n==sizeof save&&loaded->tag==save.tag&&loaded->total<=LIMIT&&loaded->last<=NUM&&loaded->city<13){
-   bool ok=true;for(int j=0;j<loaded->total;j++)if(loaded->ids[j]>=NUM)ok=false;
-   if(ok){save=*loaded;a.page=HOME;}
+  if(loaded){
+   esp_err_t read=nvs_get_blob(db,"bar2",loaded,&n);
+   if(read==ESP_ERR_NVS_NOT_FOUND){n=sizeof save;read=nvs_get_blob(db,"bar",loaded,&n);}
+   if(read==ESP_OK)load_archive(loaded,n);
   }
   free(loaded);nvs_close(db);
  }
@@ -127,30 +221,46 @@ static void setup(void){
 #endif
  a.seed=17+save.step; a.cur=save.last?(int)save.last-1:-1;a.cat=-1;
  say(welcome[save.city],0,0);
+#if defined(ESP_PLATFORM) && defined(TAILNOTE_SCAN_ONCE)
+ // An explicit deployment option. Mark before connecting to prevent reboot loops.
+ if(nvs_open("tailnote",NVS_READWRITE,&db)==ESP_OK){
+  uint8_t tried=0;
+  bool first=nvs_get_u8(db,"scan110",&tried)==ESP_ERR_NVS_NOT_FOUND;
+  bool run=first&&nvs_set_u8(db,"scan110",1)==ESP_OK&&nvs_commit(db)==ESP_OK;
+  nvs_close(db);
+  if(run){a.page=LOCATE;scene_scan_start();a.locating=LOC_SEARCH;}
+ }
+#endif
 }
 static void home(void){a.page=HOME;a.phase=0;say(welcome[save.city],0,0);}
+static bool english(const char *name,const char *key){
+ char code[128];int n=0;
+ while(*name&&n<127){unsigned char v=*name++;if(v>='a'&&v<='z')v-=32;
+  if((v>='A'&&v<='Z')||(v>='0'&&v<='9'))code[n++]=v;}
+ code[n]=0;return strstr(code,key)!=NULL;
+}
 static void list(int category){
  a.n=a.index=a.first=0;a.cat=category;
  for(int j=0;j<NUM;j++){
   int i=ordering[j];
-  if((category<0||drinks[i].category==category)&&(!a.query[0]||strstr(drinks[i].code,a.query)))a.rows[a.n++]=i;
+  if((category<0||drinks[i].category==category)&&(!a.query[0]||strstr(drinks[i].code,a.query)||english(drinks[i].en,a.query)))a.rows[a.n++]=i;
  }
  a.page=LIST;
 }
-static void card(int id,int origin){list(drinks[id].category);for(int k=0;k<a.n;k++)if(a.rows[k]==id)a.index=k;a.page=CARD;a.origin=origin;}
+static void card(int id,int origin){a.query[0]=0;list(drinks[id].category);for(int k=0;k<a.n;k++)if(a.rows[k]==id)a.index=k;a.page=CARD;a.origin=origin;}
 static void cabinet(void){a.page=SHELF;a.top=0;}
 static void order(bool taste){
- int i=a.rows[a.index];home();a.cur=i;save.last=i+1;a.started=a.t;a.phase=1;a.tasting=taste;a.glasses=a.t;a.undo=0;a.level=0;
- if(taste)save.tastes[i]++;
+ int i=a.rows[a.index];if(save.follow)save.city=drink_city(i);home();a.cur=i;save.last=i+1;a.started=a.t;a.phase=1;a.tasting=taste;a.glasses=a.t;a.undo=0;a.level=0;
+ if(taste){if(save.tastes[i]<65535)save.tastes[i]++;save.seen|=1u<<reaction(i);}
  else{
-  if(save.total==LIMIT){memmove(save.ids,save.ids+1,(LIMIT-1)*sizeof(uint16_t));save.total--;}
-  save.ids[save.total++]=i;
+  if(save.total==LIMIT){memmove(save.place,save.place+1,LIMIT-1);memmove(save.ids,save.ids+1,(LIMIT-1)*sizeof(uint16_t));save.total--;}
+  save.place[save.total]=save.city+1;save.ids[save.total++]=i;
  }
  say(drinks[i].cup<0?"听，冰块在摇壶里跳舞。":"这杯交给我，马上就好。",drinks[i].open,0);store();
 }
 static void done(void){
  a.phase=0;
- if(a.tasting)say(drinks[a.cur].line,drinks[a.cur].mood,19);
+ if(a.tasting){a.album=reaction(a.cur);a.page=REACT;if(a.album==0||a.album==7)a.warm=a.t+120;say(drinks[a.cur].line,facePose[a.album],0);}
  else{char buf[140];snprintf(buf,sizeof buf,"%s，给你记好啦。",drinks[a.cur].name);say(buf,1,14);a.undo=a.t+70;}
 }
 static void quiz(void){
@@ -178,19 +288,169 @@ static void title(const char *s,const char *r){
  rect(0,0,480,57,0x281922);rect(0,56,480,2,0x824627);
  text(23,17,290,22,GOLD,s,1);if(r)btn(320,8,140,41,r,false);
 }
+static void vessel(int,int,int,int);
 static void bar(int pose,const char *message,const char *side,bool hide){
  picture(CITY+save.city,240,320,320);picture(CAT+pose,240,294,230);
  if(!hide&&a.cur>=0){
   const struct Drink *d=&drinks[a.cur];
   rect(388,300,72,4,0xf2a953);rect(392,298,64,3,0x532021);
-  if(d->cup<0)picture(BOTTLE+a.cur,416,299,a.level==2?74:103);
-  else{picture(BOTTLE+a.cur,366,299,116);picture(CUP+d->cup*3+a.level,427,299,89);}
+  if(d->cup<0)vessel(a.cur,416,299,a.level==2?74:103);
+  else{vessel(a.cur,366,299,116);picture(CUP+d->cup*3+a.level,427,299,89);}
  }
  rect(0,320,480,2,0x8c4d32);text(19,346,51,19,GOLD,"阿墨",1);
  int sz=span(message,18)>566?15:18;
  text(77,sz==15?327:336,288,sz,0xffeed9,message,sz==15?3:2);
  btn(382,335,80,47,side,false);
 }
+
+// One deterministic miniature per catalog entry. Geometry, foil, paper and monogram
+// are drawn at the actual destination scale, avoiding full-size per-item textures.
+static void miniature(int id,int cx,int foot,int height){
+ const struct Drink *d=drinks+id;
+ unsigned key=2166136261u;
+ for(const unsigned char *s=(const unsigned char*)d->en;*s;s++)key=(key^*s)*16777619u;
+ int c=d->category,top=foot-height;
+ int width=height*(c==7||c==13?60:c==5||c==6?51:c==1||c==8||c==10?44:32)/100;
+ int left=cx-width/2,neck=(c==4?40:c==2||c==3?33:18)+(int)(key%9);
+ unsigned liquids[]={0xff9022,0x9a410d,0x490d18,0x958827,0x28532b,0x893408,0xec653b,0x8b310d,0x4d98a3,0x873304,0xc6ad6d,0x9eb9c5,0x315145,0xebeadb};
+ unsigned ink[]={0x132639,0x591224,0x184634,0x9b2d10,0x472235,0x211714,0x492e16};
+ unsigned body=liquids[c],shade=ink[(key>>4)%7],paper=(key&8)?0xffedc3:0xffda96;
+ int style=key%5,seal=((key>>12)&1);
+ if(c==6){
+  unsigned juice[]={0xff7657,0xd59a18,0x98c439,0xa14d87,0xffb852,0x54a4bd,0xcc4268,0xe8d4a8};
+  body=juice[(key>>9)%8];
+ }else if(c==5&&(key&4))body=0x184628;
+ else if(c==13&&(key&4))body=0x254b7c;
+ else if(c==10&&strstr(d->en,"Blanco"))body=0x9cbbb4;
+ int ylab=56+style;
+ for(int y=0;y<height;y++){
+  int v=y*100/height,py=top+y;
+  if(py<0||py>=W)continue;
+  int r=48,cap=v<10;
+  if(c==6){
+   if(v<12)continue;
+   if(style==0||style==2)r=v<51?48-(v-12)*(v-12)/35:v<94?4:33;
+   else r=47-(v-12)/(style==4?4:8);
+  }else if(v<neck)r=cap?21:16;
+  else if(c==7||c==13||c==10){
+   int q=v-68;r=min2(48,50-q*q/65);r=max2(r,16);
+   if(c==10&&style==1)r=17+(v-neck)*31/(100-neck);
+  }else if(v<neck+15)r=16+(v-neck)*(c==2?6:3);
+  else if((c==8||c==1)&&style<=1)r=43+v/22;
+  if(c==5&&style==2)r=v<5||v>=95?39:47;
+  r=min2(48,r);
+  int half=max2(1,width*r/100);
+  for(int x=-half;x<=half;x++){
+   int px=left+width/2+x;if(px<0||px>=W)continue;
+   int u=x*48/half,light=77+(u+48)/2+((u>-35&&u<-26)?52:0);
+   if(abs(u)>39)light=59;
+   unsigned col=body;
+   if(c==6){
+    if(v<20||v>94||(r<8))col=0xefddc9;
+    else if((v+u+100)%32<3||((v*7+u*3+500)%81<3))col=0xffec9b;
+    else light=134-v/3;
+   }else if(cap||(c==4&&v<32)){
+    col=seal||c==4?0xd69b38:shade;if(v%7<2)col=0xffc66a;
+   }else if(v==neck-2||v==neck-3||v>=96)col=0xd1a560;
+   else if(v>=ylab-7&&v<ylab+25&&abs(u)<43-(style==2?abs(v-ylab-9)/2:0)){
+    int t=v-ylab;
+    col=seal?paper:shade;
+    light=abs(u)>32?82:100;
+    if(t==-6||t==22||t==19)col=0xc18535;
+    else if(t>=11&&t<=16&&(t&1)&&abs(u)<25-(t%3)*4)col=seal?shade:paper;
+   }else if(v>neck+12&&v<94&&style==3&&u%10<2&&u>10)light+=34;
+   else if(v>=90)light+=37;
+   if(abs(x)==half||v>=99||(!v&&c!=6))col=0x3a1920;
+   if(x==1-half&&v<95)col=0xffca78;
+   if(x==half-2&&v<94&&v%27<18)col=0xffdf9e;
+   col=(min2(255,(col>>16)*light/100)<<16)|(min2(255,((col>>8)&255)*light/100)<<8)|min2(255,(col&255)*light/100);
+   fb[py*W+px]=rgb(col);
+  }
+ }
+ if(c==6){
+  int sz=max2(2,height/13);
+  rect(cx+width/6,top+height/11,sz*2,sz,0x529132);rect(cx+width/4,top+height/19,sz,sz,0xa0ce56);
+  rect(cx-width/3,top+height/10,sz,sz,0xde312e);
+ }else if(height>=52){
+  char tag[5]={0};int n=0;
+  for(const char *s=d->en;*s&&n<3;s++)if((*s>='A'&&*s<='Z')||(*s>='0'&&*s<='9'))tag[n++]=*s;
+  if(!n){tag[0]='T';tag[1]='N';}
+  int sz=max2(6,min2(width*35/100,height/8));
+  text(cx-span(tag,sz)/2,top+ylab*height/100,width,sz,seal?shade:paper,tag,1);
+ }
+}
+static void vessel(int i,int x,int y,int h){
+ if(i<0||i>=NUM)return;
+ if(i<430)picture(BOTTLE+i,x,y,h);else miniature(i,x,y,h);
+}
+static void wood(int bottom){
+ // Warm paired pools of light over narrow walnut boards.
+ static bool ready;
+#ifdef ESP_PLATFORM
+ static uint16_t (*timber)[240];
+ if(!timber)timber=heap_caps_malloc(97*480,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+ if(!timber){rect(0,bottom-97,480,95,0x482320);return;}
+#else
+ static uint16_t timber[97][240];
+#endif
+ if(!ready){
+  for(int y=0;y<97;y++)for(int x=0;x<240;x++){
+   int z=x%41,dist=abs(x-120),grain=((x*97+(y/14+x*11)%3)*31%13);
+   int t=(z<2?-23:z<5?9:z==22?-9:0)+grain-7;
+   int glow=max2(0,119-dist)*max2(0,94-y)/135;
+   int edge=max2(0,13-y)*3+max2(0,y-65);
+   int r=68+t+glow-edge,g=30+t/2+glow*57/100-edge/2,b=29+t/3+glow/5-edge/3;
+   if(y>=77){r+=(y-77)*5;g+=(y-77)*2;}
+   unsigned col=max2(12,r)*65536+max2(7,g)*256+max2(9,b);
+   if(y>=85)col=y<87?0xaa552e:y<89?0xee9b50:y<91?0x87401f:y<94?0x61281b:y==94?0x3e1b17:0x1f0d13;
+   else if(y<2&&dist<20)col=0xffdda0;
+   else if(y<6&&dist<23)col=0xae7336;
+   timber[y][x]=rgb(col);
+  }ready=true;
+ }
+ for(int y=max2(0,bottom-97);y<min2(W,bottom);y++){
+  int n=y+97-bottom;
+  for(int x=0;x<2;x++)memcpy(&fb[y*W+x*240],timber[n],480);
+ }
+}
+static void drawShelf(void){
+ int base=291+a.top;
+ for(int r=max2(0,a.top/97-2);r<=a.top/97+3;r++){
+  int y=base-97*r;
+  if(y<1||y>576)continue;
+  wood(y);
+  for(int j=0;j<8;j++){
+   int i=r*8+j;if(i<save.total)vessel(save.ids[i],30+j*60,y-9,79);
+  }
+ }
+ if(a.top<189){
+  picture(RACK,240,480+a.top,189);picture(CAT+(a.t/17%3==2),224,468+a.top,180);
+  int drink=10;for(int k=save.total-1;k>=0;k--)if(drinks[save.ids[k]].cup<0){drink=save.ids[k];break;}
+  vessel(drink,362,472+a.top,84);
+ }
+ if(!save.total&&a.top==0){rect(71,120,338,44,0x281922);mid(73,132,334,18,GOLD,"选「今天喝这个」，摆上第一杯");}
+}
+static void star(int x,int y,unsigned c){
+ rect(x-2,y-7,4,14,c);rect(x-7,y-2,14,4,c);rect(x-4,y-4,8,8,c);
+}
+static void modalBox(const char *s){
+ bar(0,welcome[save.city],"手记",false);
+ for(int i=0;i<W*W;i++)fb[i]=(fb[i]>>1)&0x7bef;
+ rect(23,24,434,432,0xc47c42);rect(26,27,428,426,0x241821);
+ mid(38,42,360,24,GOLD,s);btn(398,36,44,40,"X",false);
+}
+static void faceExtras(int j){
+ int t=a.t%10;
+ if(j==0||j==9){for(int x=0;x<2;x++)for(int i=0;i<3;i++)rect(182+x*93+i*6,182-i%2*3,3,8,0xf39482);}
+ if(j==7||j==3||j==6){for(int i=0;i<3;i++)star(146+92*i,69+(i==1?-18:6)+t,0xffce63);}
+ if(j==4)text(330,105-t,110,25,GOLD,"阿嚏！",1);
+ if(j==5)text(335,101-t,120,22,GOLD,"z Z",1);
+ if(j==8||j==1)star(349,131-t,0xff9e92);
+ if(j==2)text(345,96+t,80,28,GOLD,"!!",1);
+ if(j==10||j==11)star(137,157+t,GOLD);
+}
+
+
 static void render(void){
  char buf[132];rect(0,0,480,480,BG);
  switch(a.page){
@@ -209,12 +469,12 @@ static void render(void){
   }
   break;
  case INDEX:
-  title("酒单    ·    430 款","随手翻翻");
+  snprintf(buf,sizeof buf,"酒单    ·    %d 款",NUM);title(buf,"随手翻翻");
   rect(10,70,460,346,PAPER);rect(236,70,8,346,0xcda471);
   for(int c=0;c<14;c++){
    int x=c<7?20:250,y=76+c%7*48,n=0,first=-1;
    for(int j=0;j<NUM;j++)if(drinks[j].category==c){if(n==0)first=j;n++;}
-   picture(BOTTLE+first,x+19,y+44,43);text(x+40,y+12,99,19,INK,cats[c],1);
+   vessel(first,x+19,y+44,43);text(x+40,y+12,99,19,INK,cats[c],1);
    for(int j=46+span(cats[c],19);j<164;j+=5)rect(x+j,y+24,2,2,c==0||c==6?ROSE:0xc18341);
    snprintf(buf,sizeof buf,"%d",n);mid(x+162,y+13,44,17,RUST,buf);
   }
@@ -223,17 +483,20 @@ static void render(void){
   snprintf(buf,sizeof buf,"%s   %d / %d",a.cat<0?"全部":cats[a.cat],a.n?a.first+1:0,a.n);title(buf,"搜索");
   for(int j=0;j<6&&a.first+j<a.n;j++){
    int i=a.rows[a.first+j],y=59+j*62;
-   rect(12,y,456,61,j%2?0xf8e5c1:PAPER);picture(BOTTLE+i,45,y+59,57);
-   text(79,y+8,333,19,INK,drinks[i].name,1);text(79,y+32,365,15,RUST,drinks[i].en,1);
+   rect(12,y,456,61,j%2?0xf8e5c1:PAPER);vessel(i,45,y+59,57);
+   text(79,y+8,333,span(drinks[i].name,19)>330?16:19,INK,drinks[i].name,1);text(79,y+32,365,15,RUST,drinks[i].en,1);
    if(count(i)){snprintf(buf,sizeof buf,"%d次",count(i));mid(405,y+6,57,15,RUST,buf);}
   }
   if(!a.n)mid(0,203,480,18,GOLD,"没有找到，换几个首字母试试。");
-  btn(16,434,145,42,"上一页",false);btn(168,434,144,42,"目录",false);btn(319,434,145,42,"下一页",false);break;}
+  btn(25,431,133,40,"上一页",false);btn(166,431,148,40,"目录",false);btn(322,431,133,40,"下一页",false);break;}
  case CARD:case DETAIL:{
   int i=a.page==CARD?a.rows[a.index]:save.ids[a.detail];const struct Drink *d=&drinks[i];
-  snprintf(buf,sizeof buf,"%s   %d / %d",cats[d->category],a.page==CARD?a.index+1:a.detail+1,a.page==CARD?a.n:save.total);title(buf,a.page==CARD?"目录":"酒柜");
+  if(a.page==DETAIL)snprintf(buf,sizeof buf,"第 %d 瓶 · 记录",a.detail+1);
+  else snprintf(buf,sizeof buf,"%s %d/%d",cats[d->category],a.index+1,a.n);
+  rect(0,0,480,57,0x281922);mid(18,19,179,20,GOLD,buf);
+  btn(202,8,124,41,a.page==DETAIL||a.origin==DETAIL?"回酒柜":"目录",false);btn(334,8,121,41,"回吧台",false);
   rect(10,68,460,344,PAPER);rect(234,68,8,344,0xceaa78);
-  picture(BOTTLE+i,121,252,175);mid(15,264,214,22,INK,d->name);
+  vessel(i,121,252,175);mid(15,264,214,22,INK,d->name);
   text(30,300,190,15,RUST,d->en,3);snprintf(buf,sizeof buf,"我记过 %d 次",count(i));mid(14,376,218,17,RUST,buf);
   text(255,88,190,18,RUST,d->cup<0?"配方":"产地与类型",1);
   text(255,117,192,16,INK,d->info,5);
@@ -242,57 +505,115 @@ static void render(void){
   snprintf(buf,sizeof buf,"阿墨尝过 %d 次",save.tastes[i]);mid(248,376,207,17,RUST,buf);
   if(a.page==CARD){
    mid(0,440,46,24,GOLD,"<");btn(49,419,172,52,"摆上吧台",false);btn(227,419,201,52,"今天喝这个",true);mid(432,440,46,24,GOLD,">");
-  }else{btn(17,420,210,50,"看酒卡",false);btn(236,420,226,50,"回酒柜",true);}
+  }else{if(save.place[a.detail]>0&&save.place[a.detail]<=13){
+     snprintf(buf,sizeof buf,"%s窗景",cities[save.place[a.detail]-1]);mid(14,350,218,15,RUST,buf);}
+    btn(21,416,133,46,"看酒卡",false);btn(161,416,158,46,"移除这次",false);btn(326,416,132,46,"回吧台",true);}
   break;}
- case SHELF:{
-  int y=291+a.top*97;
-  for(int r=max2(0,a.top-2);r<=a.top+2;r++){
-   int bottom=y-97*r;
-   rect(0,bottom-97,480,96,0x381c1b);
-   for(int j=0;j<8;j++){
-    int i=r*8+j;rect(j*60+3,bottom-93,54,82,0x482320);
-    if(i<save.total)picture(BOTTLE+save.ids[i],30+j*60,bottom-9,78);
-   }
-   rect(0,bottom-10,480,8,0x9a5128);rect(0,bottom-10,480,2,0xffb45b);
+
+ case SHELF:drawShelf();break;
+ case REMOVE:
+  drawShelf();
+  rect(43,129,394,215,0xc7803b);rect(46,132,388,209,0x281922);
+  mid(57,154,366,23,GOLD,"从酒柜移除这一次？");
+  snprintf(buf,sizeof buf,"第 %d 瓶  ·  %s",a.detail+1,drinks[save.ids[a.detail]].name);
+  mid(55,205,370,19,0xffe4b8,buf);
+  btn(61,261,168,56,"保留",false);btn(249,261,168,56,"确认移除",true);break;
+ case CITIES:
+  snprintf(buf,sizeof buf,"窗外 · %s",cities[save.city]);modalBox(buf);
+  for(int k=0;k<13;k++){
+   int i=cityOrder[k];bool selected=!save.follow&&save.city==i;
+   btn(41+k%3*135,92+k/3*55,128,48,cities[i],selected);
   }
-  // The first row is at the bottom. Higher rows scroll down into view.
-  if(!a.top){picture(RACK,240,480,189);picture(CAT+(a.t/17%3==2),224,468,180);
-   int drink=10;for(int k=save.total-1;k>=0;k--)if(drinks[save.ids[k]].cup<0){drink=save.ids[k];break;}
-   picture(BOTTLE+drink,362,472,84);
-   if(!save.total)mid(0,132,480,18,GOLD,"选「今天喝这个」，把第一杯放上来。");
+  btn(176,312,263,48,"随饮品切换",save.follow);
+  btn(41,378,398,56,"按当前位置选最近场景",true);
+  break;
+ case LOCATE:
+  modalBox("选择当前所在城市");
+  {const char *scanText[]={"选城市就近匹配窗景","正在扫描并连接已保存的 Wi-Fi","正在校准网络时间","按公网 IP 估算城市","已匹配最近场景","请先在 Vibe 中配置 Wi-Fi，或手选","未连上 Wi-Fi，请手选或重试","网络定位不可用，请手选或重试"};
+  if(a.locating==LOC_CONFIG)snprintf(buf,sizeof buf,"扫到 %d 个热点，请在 Vibe 配网",scene_network_count());
+  mid(33,84,414,16,0xf7c590,a.locating==LOC_CONFIG?buf:scanText[a.locating]);}
+  for(int j=0;j<18;j++)btn(41+j%3*135,114+j/3*44,128,40,nearby[j+a.location*18].name,false);
+  btn(41,386,127,47,a.location?"上一页":"更多城市",false);btn(176,386,127,47,"经纬度",false);btn(311,386,127,47,"重新定位",true);break;
+ case GEO:
+  modalBox("按坐标匹配");
+  mid(40,86,400,16,0xffe5bb,"纬度在前，经度在后。只在本机计算");
+  for(int i=0;i<2;i++){
+   snprintf(buf,sizeof buf,"%s %s",i?"经度":"纬度",a.coords[i]);
+   btn(41+i*203,117,195,47,buf,a.coord==i);
   }
-  break;}
- case CITIES:case GAME:case CHOOSE:case ALBUM:case NOTES:{
-  const char *games[]={"猜杯中物","翻牌配对","表情册","今日闲聊","换个城市","玩法说明"};
-  const char *wants[]={"烟熏威士忌","清爽气泡","果香酸甜","苦甜草本","零酒精","随手翻翻","翻酒单","看酒柜"};
-  title(a.page==CITIES?"窗外":a.page==GAME?"一起玩":a.page==ALBUM?"阿墨的表情":a.page==NOTES?"阿墨的手记":"想来点什么？","回吧台");
-  if(a.page==ALBUM){
-   for(int n=0;n<9;n++)picture(CAT+n,88+n%3*152,181+n/3*136,124);
-  }else if(a.page==NOTES){
-   int n=0;for(int i=0;i<NUM;i++)if(save.tastes[i]){
-    if(n>=a.first&&n<a.first+6){int y=66+(n-a.first)*63;picture(BOTTLE+i,46,y+56,53);snprintf(buf,sizeof buf,"%s    %d 次",drinks[i].name,save.tastes[i]);text(86,y+16,370,18,GOLD,buf,1);}n++;
-   }
-   if(!n)mid(0,170,480,19,GOLD,"摆上吧台，阿墨就会写下第一篇手记。");
-   a.n=n;
-  }else{
-   int num=a.page==CITIES?13:a.page==GAME?6:8;
-   for(int k=0;k<num;k++)btn(18+(k%2)*226,72+k/2*56,219,49,a.page==CITIES?cities[k]:a.page==GAME?games[k]:wants[k],a.page==CITIES&&k==save.city);
-   if(a.page==GAME){snprintf(buf,sizeof buf,"默契星  %d / %d",save.wins,NQUIZ);mid(0,282,480,22,GOLD,buf);picture(CAT+2,240,459,133);}
-   if(a.page==CHOOSE)picture(CAT+8,240,466,152);
-  }break;}
+  for(int j=0;j<12;j++){
+   buf[0]="123456789.0-"[j];buf[1]=0;
+   btn(42+j%3*135,176+j/3*49,127,45,buf,false);
+  }
+  btn(42,383,128,49,"退格",false);btn(177,383,261,49,a.invalid?"坐标有误，请重试":"匹配最近场景",true);break;
+ case ALBUM:
+  modalBox("表情册");
+  mid(36,83,406,16,0xfac487,"点一下试演，星星代表已经遇见");
+  for(int n=0;n<12;n++){
+   int x=41+n%3*135,y=112+n/3*63;
+   btn(x,y,128,57,faceName[n],false);
+   if(save.seen&(1<<n))star(x+12,y+11,0xffcc65);
+  }
+  btn(42,377,397,55,"回到吧台时光",true);break;
+ case ACT:case REACT:
+  bar(facePose[a.album],a.line,"收起",false);faceExtras(a.album);
+  if(a.page==ACT)choices("下个表情","表情册","回吧台");
+  else choices(a.album==0||a.album==7?"递杯水":a.album==4?"递纸巾":a.album==2?"递方糖":"碰个爪","接个话","记一笔");
+  break;
+ case HEART:
+  modalBox("阿墨的心情");
+  snprintf(buf,sizeof buf,"快乐    %d / 100",save.heart);mid(30,115,420,22,GOLD,buf);
+  rect(61,163,358,18,0x553432);rect(62,164,356*save.heart/100,16,0xff9077);
+  mid(44,212,390,20,GOLD,a.warm>a.t?"微醺  ·  脸颊发热":"微醺  ·  清醒");
+  mid(37,263,406,16,0xffe2b7,"摸摸头、聊天和玩游戏都会带来好心情。");
+  btn(41,319,194,49,"表情册",false);btn(244,319,194,49,"闲聊日记",false);btn(41,381,397,48,"知道了",true);break;
+ case DIARY:
+  title("闲聊日记","回吧台");
+  if(!save.chatCount)mid(0,184,480,19,GOLD,"和阿墨聊几句，再来翻翻。");
+  for(int j=0;j<4&&j+a.first<save.chatCount;j++){
+   int v=save.chat[(save.chatHead+31-a.first-j)%32];
+   if(v/2>=NSTORY)continue;
+   rect(16,69+j*98,448,92,0x37232a);text(26,79+j*98,425,16,GOLD,stories[v/2][0],2);
+   text(26,120+j*98,425,15,0xffe7c1,stories[v/2][v%2?4:2],2);
+  }break;
+ case GAME:{
+  modalBox("一起玩");
+  const char *games[]={"猜杯中物","翻牌配对","表情册","每日闲聊","闲聊日记","换个城市"};
+  for(int j=0;j<6;j++)btn(41+j%2*203,100+j/2*66,196,58,games[j],false);
+  snprintf(buf,sizeof buf,"默契星  %d / %d",save.wins,NQUIZ);mid(33,307,414,18,GOLD,buf);
+  if(save.best)snprintf(buf,sizeof buf,"翻牌最佳  %d 步",save.best);
+  else strcpy(buf,"翻牌最佳  —");
+  mid(33,337,414,17,GOLD,buf);btn(41,380,398,50,"玩法说明",true);break;}
+ case CHOOSE:{
+  const char *wants[]={"海风与烟熏","果甜与木香","酸甜清爽","微苦夜色","无酒精","随你挑吧"};
+  const char *sub[]={"泥煤 · 海盐","蜂蜜 · 果干","青柠 · 气泡","咖啡 · 草本","柚子气泡水","全酒单随机"};
+  title("来一杯","看酒单");mid(12,74,456,23,GOLD,"想让我挑什么味道？");
+  for(int k=0;k<6;k++){
+   int x=18+k%2*226,y=116+k/2*93;
+   btn(x,y,218,86,"",false);mid(x,y+14,218,22,0xffe5af,wants[k]);mid(x,y+49,218,17,0xe9ac73,sub[k]);
+  }
+  btn(23,405,434,54,"查全部酒款",true);break;}
+ case NOTES:{
+  title("阿墨的手记","回吧台");
+  int n=0;for(int i=0;i<NUM;i++)if(save.tastes[i]){
+   if(n>=a.first&&n<a.first+6){int y=66+(n-a.first)*63;vessel(i,46,y+56,53);snprintf(buf,sizeof buf,"%s    %d 次",drinks[i].name,save.tastes[i]);mid(84,y+16,371,18,GOLD,buf);}n++;
+  }
+  if(!n)mid(0,170,480,19,GOLD,"摆上吧台，阿墨就会写下第一篇手记。");
+  a.n=n;break;}
+
  case SEARCH:{
-  title("拼音首字母 / 数字","查看结果");
+  title("首字母 / 英文 / 数字","查看结果");
   mid(0,74,480,22,GOLD,a.query[0]?a.query:"如 BF389 找奔富 389");
   for(int k=0;k<36;k++){buf[0]="ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"[k];buf[1]=0;btn(12+k%6*76,113+k/6*50,71,46,buf,false);}
   btn(13,420,215,48,"退格",false);btn(234,420,228,48,"查看结果",true);break;}
  case QUIZ:case SCORE:{
   const struct Q *q=&questions[a.q];
   if(a.page==QUIZ){
-   bar(0,q->prompt,"返回",true);if(q->visual)picture(BOTTLE+q->a,396,299,140);
+   bar(0,q->prompt,"返回",true);if(q->visual)vessel(q->a,396,299,140);
    choices(drinks[a.options[0]].name,drinks[a.options[1]].name,drinks[a.options[2]].name);
   }else{
    snprintf(buf,sizeof buf,"%s%s！默契星 %d / %d",a.pick==a.right?"猜对了，":"答案是",drinks[q->a].name,save.wins,NQUIZ);
-   bar(a.pick==a.right?6:5,buf,"返回",true);picture(BOTTLE+q->a,398,299,121);
+   bar(a.pick==a.right?6:5,buf,"返回",true);vessel(q->a,398,299,121);
    choices("下一题","看酒卡","回吧台");
   }break;}
  case TALK:{
@@ -303,7 +624,7 @@ static void render(void){
   snprintf(buf,sizeof buf,"翻牌配对   %d 步",a.moves);title(buf,"回吧台");
   for(int j=0;j<12;j++){int x=15+j%4*114,y=73+j/4*124;bool up=(a.matched&(1<<j))||a.a==j||a.b==j;
    rect(x,y,105,115,up?PAPER:0x58332d);
-   if(up)picture(BOTTLE+a.match[j],x+52,y+107,97);else mid(x,y+41,105,27,GOLD,"?");
+   if(up)vessel(a.match[j],x+52,y+107,97);else mid(x,y+41,105,27,GOLD,"?");
   }
   if(a.matched==4095)btn(83,206,314,64,"配对成功！再玩一局",true);
   break;
@@ -312,14 +633,15 @@ static void render(void){
 
 static void talk(void){a.page=TALK;a.story=save.story++%NSTORY;a.answer=0;store();}
 static void recommend(int k){
- const char *keys[]={"烟熏","气泡","果","苦",""};
+ const char *keys[]={"烟熏","果","气泡","苦",""};
  if(k>=5){card(rng(NUM),CHOOSE);return;}
  int n=0,chosen=-1;
  for(int i=0;i<NUM;i++){
   const struct Drink *d=&drinks[i];
   if(k==0&&d->category!=1)continue;
   if(k==4&&d->category!=6)continue;
-  if(strstr(d->flavor,keys[k])&&rng(++n)==0)chosen=i;
+  if((strstr(d->flavor,keys[k])||(k==0&&strstr(d->flavor,"泥煤"))||(k==1&&strstr(d->flavor,"蜂蜜"))||
+    (k==2&&strstr(d->flavor,"酸"))||(k==3&&strstr(d->flavor,"草本")))&&rng(++n)==0)chosen=i;
  }
  card(chosen<0?0:chosen,CHOOSE);
 }
@@ -329,36 +651,43 @@ static void back(void){
  case LIST:a.page=INDEX;break;
  case SEARCH:list(a.cat);break;
  case CARD:a.page=a.origin;break;
- case DETAIL:cabinet();break;
+ case DETAIL:a.page=SHELF;break;
+ case REMOVE:a.page=DETAIL;break;
+ case GEO:a.page=LOCATE;break;
+ case LOCATE:a.page=CITIES;break;
  case PAIR:case QUIZ:case SCORE:case ALBUM:a.page=GAME;break;
  default:home();break;
  }
 }
 static void touch(int x,int y,int dx,int dy){
  if(a.page==GUIDE){back();return;}
+ if(a.page==REMOVE&&(abs(dx)>45||abs(dy)>38)){a.page=DETAIL;return;}
+ if(a.page==ACT&&abs(dx)>45){select_face((a.album+(dx<0?1:11))%12);return;}
+ if((a.page==CARD||a.page==DETAIL||a.page==NOTES)&&dy>95&&abs(dy)>abs(dx)){home();return;}
  if(a.phase){done();return;}
  if(abs(dx)>45&&abs(dx)>abs(dy)){
   if(a.page==HOME){if(dx<0)a.page=INDEX;else cabinet();}
   else if(a.page==CARD&&a.n)a.index=(a.index+(dx<0?1:a.n-1))%a.n;
-  else if(a.page==SHELF||dx>0)back();
+  else if(a.page==SHELF||a.page==DETAIL)home();else if(dx>0)back();
   return;
  }
  if(abs(dy)>38){
-  if(a.page==LIST||a.page==NOTES)a.first=max2(0,min2(a.n-1,a.first+(dy<0?6:-6)));
-  else if(a.page==SHELF)a.top=max2(0,min2(max2(0,(save.total+7)/8-3),a.top+(dy<0?1:-1)));
+  if(a.page==LIST||a.page==NOTES)a.first=max2(0,min2(max2(0,(a.n-1)/6*6),a.first+(dy<0?6:-6)));
+  else if(a.page==DIARY)a.first=max2(0,min2(max2(0,(save.chatCount-1)/4*4),a.first+(dy<0?4:-4)));
+  else if(a.page==SHELF)a.top=max2(0,min2(189+max2(0,(save.total+7)/8-3)*97,a.top+(dy<0?97:-97)));
   else if(dy>0)back();
   return;
  }
- int k=x/240+2*((y-72)/56),choice=min2(2,x/160);
+ int choice=min2(2,x/160);
  switch(a.page){
  case HOME:
-  if(y<58){if(x<124)a.page=CITIES;else if(x>337)talk();else a.page=ALBUM;}
+  if(y<58){if(x<124)a.page=CITIES;else if(x>337)talk();else a.page=HEART;}
   else if(y>392){if(x<134)a.page=GAME;else if(x>346)talk();else a.page=CHOOSE;}
   else if(y>320&&x>370){
-   if(a.undo>a.t&&save.total){save.total--;a.undo=0;say("已撤销，杯子还放在你手边。",1,15);store();}
+   if(a.undo>a.t&&save.total){save.total--;save.place[save.total]=0;a.undo=0;say("已撤销，杯子还放在你手边。",1,15);store();}
    else{a.first=0;a.page=NOTES;}
   }else if(x>338&&a.cur>=0)card(a.cur,HOME);
-  else{save.heart=min2(100,save.heart+1);say(a.pose?"靠窗的位子一直留给你。":"喵。右耳后面一点，就是这儿。",1+rng(8),11);}
+  else{save.heart=min2(100,save.heart+1);int v=rng(12);save.seen|=1u<<v;store();say(faceLine[v],facePose[v],12);}
   break;
  case INDEX:
   a.query[0]=0;
@@ -378,26 +707,98 @@ static void touch(int x,int y,int dx,int dy){
   else if(y>413&&x<235){if(n)a.query[n-1]=0;}
   else if(y<58||y>413)list(a.cat);
   break;}
+
  case CARD:
-  if(y<60){if(x>300)a.page=INDEX;else back();}
+  if(y<60){if(x>=340)home();else if(x>=199)a.page=a.origin==DETAIL?SHELF:INDEX;else back();}
   else if(y>=415){if(x<49||x>428)a.index=(a.index+(x<49?a.n-1:1))%a.n;else order(x<224);}
   break;
  case SHELF:{
-  int foot=291+97*a.top;
+  int foot=291+a.top;
   if(y>=foot){home();break;}
-  int j=(foot-y-1)/97*8+x/60;if(j<save.total){a.detail=j;a.page=DETAIL;}
+  int j=(foot-y-1)/97*8+x/60;if(j>=0&&j<save.total){a.detail=j;a.page=DETAIL;}
   break;}
- case DETAIL:if(y>420&&x<225)card(save.ids[a.detail],DETAIL);else back();break;
- case CITIES:case GAME:case CHOOSE:case NOTES:case ALBUM:
-  if(y<64){home();break;}
-  if(a.page==CITIES){if(k>=0&&k<13){save.city=k;store();home();}}
-  else if(a.page==CHOOSE&&k<8){if(k==6)a.page=INDEX;else if(k==7)cabinet();else recommend(k);}
-  else if(a.page==GAME&&k<6){switch(k){case 0:quiz();break;case 1:pairs();break;case 2:a.page=ALBUM;break;case 3:talk();break;case 4:a.page=CITIES;break;case 5:a.page=GUIDE;break;}}
-  else if(a.page==ALBUM){home();say("这张表情怎么样？",min2(8,x/160+(y-64)/136*3),18);}
-  else if(a.page==NOTES){
-   int n=a.first+(y-64)/63;for(int i=0;i<NUM;i++)if(save.tastes[i]&&!n--){card(i,HOME);break;}
-  }
+ case DETAIL:
+  if(y<60){if(x>=340)home();else a.page=SHELF;}
+  else if(y>=412){
+   if(choice==0)card(save.ids[a.detail],DETAIL);
+   else if(choice==1)a.page=REMOVE;
+   else home();
+  }break;
+ case REMOVE:
+  if(y>=255&&y<=323&&x>=248&&x<=425)remove_entry();else a.page=DETAIL;
   break;
+ case CITIES:
+  if(y<85){home();break;}
+  if(y>=372&&x>=39&&x<=442){a.location=0;a.page=LOCATE;scene_scan_start();a.locating=LOC_SEARCH;break;}
+  if(x>=41&&x<439&&y>=92&&y<360){
+   int col=(x-41)/135,row=(y-92)/55;
+   if(row==4&&col>=1){save.follow=1;if(a.cur>=0)save.city=drink_city(a.cur);store();home();say("下一杯，让窗外跟着香气旅行。",1,15);}
+   else if(row*3+col<13)follow_scene(cityOrder[row*3+col]);
+  }break;
+ case LOCATE:
+  if(y<85){a.page=CITIES;break;}
+  if(y>=380){
+   if(x<171)a.location=!a.location;
+   else if(x>=307){scene_scan_start();a.locating=LOC_SEARCH;}
+   else{a.page=GEO;a.invalid=a.coord=0;memset(a.coords,0,sizeof a.coords);}
+  }else if(y>=114&&y<378&&x>=41&&x<439){
+   int n=a.location*18+(y-114)/44*3+(x-41)/135;const Place *p=&nearby[n];
+   follow_scene(nearest_scene(p->lat,p->lon));
+   char line[110];snprintf(line,sizeof line,"离%s最近的窗景是%s。",p->name,cities[save.city]);say(line,1,17);
+  }break;
+ case GEO:{
+  if(y<85){a.page=LOCATE;break;}
+  a.invalid=0;
+  if(y>=117&&y<170){a.coord=x>=240;break;}
+  char *s=a.coords[a.coord];int n=strlen(s);
+  if(y>=176&&y<372&&x>=42&&x<=439){
+   char ch="123456789.0-"[(y-176)/49*3+(x-42)/135];
+   if(n<9&&!(ch=='-'&&n)&&!(ch=='.'&&strchr(s,'.'))){s[n]=ch;s[n+1]=0;}
+  }else if(y>=380&&x<174){if(n)s[n-1]=0;}
+  else if(y>=380){
+   char *end;double lat=strtod(a.coords[0],&end);if(!*a.coords[0]||*end||fabs(lat)>90)a.invalid=1;
+   double lon=strtod(a.coords[1],&end);if(!*a.coords[1]||*end||fabs(lon)>180)a.invalid=1;
+   if(!a.invalid){follow_scene(nearest_scene((int)round(lat*100),(int)round(lon*100)));memset(a.coords,0,sizeof a.coords);}
+  }break;}
+ case HEART:
+  if(y>=311&&y<371){a.first=0;a.page=x<240?ALBUM:DIARY;}else if(y>=378||y<86)home();
+  break;
+ case DIARY:if(y<60)home();break;
+ case ALBUM:
+  if(y<85)home();
+  else if(y>=372)a.page=GAME;
+  else if(y>=112&&y<364&&x>=41&&x<439)select_face((y-112)/63*3+(x-41)/135);
+  break;
+ case ACT:
+  if(y>390&&choice==0)select_face((a.album+1)%12);
+  else if(y>390&&choice==1)a.page=ALBUM;else home();
+  break;
+ case REACT:
+  if(y<390){if(y>=320&&x>365)home();break;}
+  if(choice==2){a.first=0;a.page=NOTES;}
+  else{
+   int k=a.album;home();save.heart=min2(100,save.heart+1);store();
+   if(choice==1)say(k==7?"没有转，我只是在找北。":"你也闻到了吗？我把这阵香气留下来。",1,19);
+   else if(k==0||k==7){a.warm=0;say("靠着你的袖子，让我打个小盹……",4,22);}
+   else say(k==4?"谢谢！咦，纸巾上有三个爪印。":k==2?"谢谢。下次我离那颗柠檬远一点。":"啪！碰个爪，掌心的小星星送你。",2,19);
+  }break;
+ case GAME:
+  if(y<85){home();break;}
+  if(y>=377){a.page=GUIDE;break;}
+  if(y>=100&&y<298){
+   int v=(y-100)/66*2+x/240;
+   switch(v){case 0:quiz();break;case 1:pairs();break;case 2:a.page=ALBUM;break;case 3:talk();break;case 4:a.first=0;a.page=DIARY;break;case 5:a.page=CITIES;break;}
+  }break;
+ case CHOOSE:
+  if(y<65){if(x>300)a.page=INDEX;else home();}
+  else if(y>=400){a.query[0]=0;list(-1);}
+  else if(y>=116&&y<395)recommend((y-116)/93*2+x/240);
+  break;
+ case NOTES:
+  if(y<64)home();
+  else{int n=a.first+(y-64)/63;for(int i=0;i<NUM;i++)if(save.tastes[i]&&!n--){card(i,HOME);break;}}
+  break;
+
  case QUIZ:case SCORE:case TALK:
   if(y<392){if(y>=320&&x>366)home();break;}
   if(a.page==QUIZ){
@@ -406,21 +807,33 @@ static void touch(int x,int y,int dx,int dy){
    if(choice==a.right&&!(save.won[a.q/8]&mask)){save.won[a.q/8]|=mask;save.wins++;save.heart=min2(save.heart+3,100);}
    store();
   }else if(a.page==SCORE){if(choice==0)quiz();else if(choice==1)card(questions[a.q].a,SCORE);else home();}
-  else if(choice==2)home();else if(!a.answer)a.answer=choice?4:2;else if(choice==0)talk();else a.page=CHOOSE;
+  else if(choice==2)home();else if(!a.answer){a.answer=choice?4:2;save.chat[save.chatHead]=a.story*2+!!choice;
+   save.chatHead=(save.chatHead+1)%32;if(save.chatCount<32)save.chatCount++;save.heart=min2(100,save.heart+1);store();}else if(choice==0)talk();else a.page=CHOOSE;
   break;
  case PAIR:{
   if(y<64){home();break;}if(a.matched==4095){pairs();break;}
   int j=max2(0,(x-15)/114)+max2(0,(y-73)/124)*4;
   if(j>=12||a.freeze||j==a.a||(a.matched&(1<<j)))break;
   if(a.a<0)a.a=j;
-  else{a.moves++;a.b=j;if(a.match[a.a]==a.match[j]){a.matched|=(1<<j)|(1<<a.a);a.a=a.b=-1;}else a.freeze=a.t+4;}
+  else{a.moves++;a.b=j;if(a.match[a.a]==a.match[j]){a.matched|=(1<<j)|(1<<a.a);a.a=a.b=-1;
+    if(a.matched==4095&&(!save.best||a.moves<save.best)){save.best=a.moves;store();}}else a.freeze=a.t+4;}
   break;}
  }
 }
 static bool tick(void){
  a.t++;
+ if(a.page==LOCATE){
+  int lat=0,lon=0;LocationStatus status=scene_scan_poll(&lat,&lon);
+  if(status==LOC_OK){
+   follow_scene(nearest_scene(lat,lon));char m[100];
+   snprintf(m,sizeof m,"按网络位置匹配到%s，偏远时可手动选择。",cities[save.city]);
+   say(m,1,26);return true;
+  }
+  if(a.locating!=status){a.locating=status;return true;}
+ }
  if(a.page==PAIR&&a.freeze&&a.t>=a.freeze){a.freeze=0;a.a=a.b=-1;return true;}
  if(a.page==SHELF)return a.t%17==0;
+ if(a.page==ACT||a.page==REACT)return a.t%2==0;
  if(a.page!=HOME)return false;
  if(a.phase){
   int dt=a.t-a.started;
@@ -452,8 +865,15 @@ static void repaint(struct app_hello *s){
 }
 static void point(esp_gsp_handle_t ui,int32_t x,int32_t y,bool pressed,void *ctx){
  (void)ui;
- if(pressed){if(!a.down){a.sx=x;a.sy=y;a.down=1;}a.x=x;a.y=y;}
- else if(a.down){a.down=0;touch(a.sx,a.sy,a.x-a.sx,a.y-a.sy);repaint(ctx);}
+ if(pressed){
+  if(!a.down){a.sx=x;a.sy=y;a.down=1;a.dragTop=a.top;a.dragged=0;}
+  a.x=x;a.y=y;
+  if(a.page==SHELF&&(a.dragged||(abs(y-a.sy)>15&&abs(y-a.sy)>abs(x-a.sx)))){
+   a.dragged=1;int v=max2(0,min2(189+max2(0,(save.total+7)/8-3)*97,a.dragTop+a.sy-y));
+   if(a.top!=v){a.top=v;repaint(ctx);}
+  }
+ }
+ else if(a.down){a.down=0;if(!a.dragged)touch(a.sx,a.sy,a.x-a.sx,a.y-a.sy);repaint(ctx);}
 }
 static void clock_tick(esp_gsp_handle_t ui,void *ctx){(void)ui;if(tick())repaint(ctx);}
 esp_gsp_err_t app_hello_create(esp_gsp_handle_t ui,app_hello_handle_t *out){
