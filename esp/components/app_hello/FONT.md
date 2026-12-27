@@ -8,6 +8,8 @@
 - Adobe 版权声明和 SIL Open Font License 1.1 全文见 [OFL.txt](OFL.txt)，对应[上游许可](https://github.com/adobe-fonts/source-han-sans/blob/2.004R/LICENSE.txt)。派生点阵字库 `letters.h` 沿用 OFL 1.1。发布字库或包含它的固件时，请在同一发行包内保留该声明和完整许可。字体许可不覆盖应用程序和酒瓶插画。
 - 修改包括按应用字符集裁取、调整字重、对齐、量化，以及用开源基础字形和手绘附加符号组合 ę、Ż、ż。没有调用系统后备字体。
 
+1.1.4 增补低电量提示所需字形。使用同一 2.004R 标签下的 [简体中文粗体 OTF](https://github.com/adobe-fonts/source-han-sans/blob/2.004R/OTF/SimplifiedChinese/SourceHanSansSC-Bold.otf)，SHA-256 为 `3baae4d7da5af78133c2db849814e1c0ca962e490f681714922cc499c6aeb355`。逐字复核了原有 1,530 个点阵，像素均与原版一致。
+
 ## 编译和重建
 
 日常编译直接使用 `letters.h`。无需在开发机或设备上安装字体，也无需浏览器。若改变酒单或界面中的文字，在本目录执行以下步骤。

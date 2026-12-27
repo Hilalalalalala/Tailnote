@@ -18,6 +18,8 @@
 #include <ctype.h>
 
 static atomic_int state;
+static atomic_bool conserve;
+void scene_save_power(bool active){atomic_store(&conserve,active);}
 static int latitude,longitude;
 static bool connected_driver;
 static atomic_int detected;
@@ -94,7 +96,7 @@ static void scan_task(void *ctx){
     if(app_config_load_wifi(&prefs)!=ESP_OK){
         // No credentials. Count nearby radios, discard the list, and never join an open AP.
         result=LOC_OFFLINE;
-        if(!start_network()||esp_wifi_start()!=ESP_OK)goto finish;
+        if(atomic_load(&conserve)||!start_network()||esp_wifi_start()!=ESP_OK)goto finish;
         wifi_scan_config_t passive_scan={.scan_type=WIFI_SCAN_TYPE_PASSIVE};
         uint16_t count=0;
         if(esp_wifi_scan_start(&passive_scan,true)==ESP_OK&&esp_wifi_scan_get_ap_num(&count)==ESP_OK){
@@ -105,7 +107,7 @@ static void scan_task(void *ctx){
         goto stop;
     }
     result=LOC_OFFLINE;
-    if(!start_network())goto finish;
+    if(atomic_load(&conserve)||!start_network())goto finish;
     memcpy(cfg.sta.ssid,prefs.ssid,sizeof cfg.sta.ssid);
     memcpy(cfg.sta.password,prefs.password,sizeof cfg.sta.password);
     cfg.sta.scan_method=WIFI_ALL_CHANNEL_SCAN;
@@ -113,16 +115,16 @@ static void scan_task(void *ctx){
     mbedtls_platform_zeroize(&prefs,sizeof prefs);
     if(esp_wifi_set_config(WIFI_IF_STA,&cfg)!=ESP_OK)goto finish;
     mbedtls_platform_zeroize(&cfg,sizeof cfg);
-    if(esp_wifi_start()!=ESP_OK)goto finish;
+    if(atomic_load(&conserve)||esp_wifi_start()!=ESP_OK)goto finish;
     if(esp_wifi_connect()!=ESP_OK)goto stop;
     // The station driver scans for the provisioned network, keeping the AP list local.
-    for(int i=0;i<65;i++){
+    for(int i=0;i<65&&!atomic_load(&conserve);i++){
         vTaskDelay(pdMS_TO_TICKS(200));
         esp_netif_ip_info_t ip={0}; wifi_ap_record_t ap={0};
         if(esp_wifi_sta_get_ap_info(&ap)==ESP_OK&&esp_netif_get_ip_info(station,&ip)==ESP_OK&&ip.ip.addr){
             result=LOC_ERROR;
             atomic_store(&state,LOC_CLOCK);
-            if(!sync_clock())break;
+            if(atomic_load(&conserve)||!sync_clock()||atomic_load(&conserve))break;
             atomic_store(&state,LOC_REQUEST);
             if(lookup())result=LOC_OK;
             break;
@@ -145,6 +147,7 @@ finish:
     vTaskDelete(NULL);
 }
 void scene_scan_start(void){
+    if(atomic_load(&conserve))return;
     int s=atomic_load(&state);
     if(s==LOC_SEARCH||s==LOC_REQUEST||s==LOC_CLOCK)return;
     latitude=longitude=0;

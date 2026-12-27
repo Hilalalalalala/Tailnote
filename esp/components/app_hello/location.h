@@ -1,4 +1,8 @@
 #pragma once
+#ifdef ESP_PLATFORM
+#include <stdbool.h>
+void scene_save_power(bool active);
+#endif
 typedef enum {LOC_IDLE,LOC_SEARCH,LOC_CLOCK,LOC_REQUEST,LOC_OK,LOC_CONFIG,LOC_OFFLINE,LOC_ERROR} LocationStatus;
 #if defined(ESP_PLATFORM) || defined(TAILNOTE_TEST_LOCATION)
 int scene_network_count(void);

@@ -1,6 +1,6 @@
-idf_component_register(SRCS "app_hello.c" "location.c"
+idf_component_register(SRCS "app_hello.c" "location.c" "power_board.c"
     INCLUDE_DIRS "include"
-    EMBED_FILES "pictures.bin" PRIV_REQUIRES nvs_flash app_config esp_http_client esp_wifi esp_netif esp_event esp_timer lwip mbedtls REQUIRES esp-gsp)
+    EMBED_FILES "pictures.bin" PRIV_REQUIRES esp-mosaico-bsp esp_driver_i2c esp_tinyusb esp_hw_support esp_rom nvs_flash app_config esp_http_client esp_wifi esp_netif esp_event esp_timer lwip mbedtls REQUIRES esp-gsp)
 include("${MOSAICO_UTILS_ROOT}/mosaico-tools/cmake/gsp_bundle.cmake")
 mosaico_gsp_add_ui_bundle(${COMPONENT_LIB} "ui/main.json")
 

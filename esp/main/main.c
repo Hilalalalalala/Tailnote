@@ -2,6 +2,7 @@
 #include "app_config.h"
 #include "app_display.h"
 #include "app_hello.h"
+#include "tailnote_power.h"
 #include "esp_iris.h"
 #include "esp_log.h"
 #include "iris_ota_support.h"
@@ -25,6 +26,7 @@ void app_main(void)
     ESP_ERROR_CHECK(nvs_flash_init());
     /* Recovery must remain reachable even when the UI bundle cannot be loaded. */
     iris_ota_support_start();
+    tailnote_power_boot();
 
     /* Provision shared credentials in Vibe Mode; consume them through app_config.
      * This example reads saved configuration. Networking owns connection policy. */

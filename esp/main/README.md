@@ -1,6 +1,6 @@
 # main: device composition root
 
-Initializes platform services, starts Recovery, reads shared Wi-Fi configuration,
+Initializes platform services, starts Recovery, checks battery power, reads shared Wi-Fi configuration,
 loads the UI bundle, prepares the display, starts GSP and attaches the application
 controller, in that order. It contains no input handling, animation or drawing
 rules and exports no headers.

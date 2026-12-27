@@ -5,7 +5,10 @@ from pathlib import Path
 from PIL import ImageFont
 
 HERE = Path(__file__).resolve().parent
-FONT_SHA = "c89e3fa0aafd8dfc3f68f35e08b1435508472635c72b95b2f8d43e6018df2f08"
+FONT_SHAS = {
+    "c89e3fa0aafd8dfc3f68f35e08b1435508472635c72b95b2f8d43e6018df2f08",
+    "3baae4d7da5af78133c2db849814e1c0ca962e490f681714922cc499c6aeb355",
+}
 HEADER = """/* Tailnote Pixel SC, 24x24, 2 bpp. SPDX-License-Identifier: OFL-1.1
  * Derived from Source Han Sans SC Bold 2.004. See OFL.txt.
  * Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'.
@@ -66,7 +69,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("font", type=Path, help="SourceHanSansSC-Bold.otf, 2.004R")
     source = parser.parse_args().font
-    if sha256(source.read_bytes()).hexdigest() != FONT_SHA:
+    if sha256(source.read_bytes()).hexdigest() not in FONT_SHAS:
         raise SystemExit("Expected Adobe 2.004R SC Bold. No system font fallback is used.")
     font = ImageFont.truetype(str(source), 22, layout_engine=ImageFont.Layout.BASIC)
     tofu = font.getmask(chr(0x10FFFF), mode="L")

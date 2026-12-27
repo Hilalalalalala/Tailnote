@@ -110,6 +110,43 @@ static void test_menu_navigation(void){
  assert(!memcmp(&before,&save,sizeof save));
  memcpy(&a,ui,sizeof a);
 }
+static void test_power(void){
+ Saved before=save;unsigned char ui[sizeof a];memcpy(ui,&a,sizeof a);
+ home();a.cur=96;
+ PowerSample x={.percent=20,.mv=3650,.ma=-35,.discharging=true};
+ power_feed(&battery,&x);tick();assert(!battery.eco&&!warned);shot("low20.raw");
+ x.percent=10;power_feed(&battery,&x);tick();assert(warned&&hint_until>a.t);shot("low10.raw");
+ x.percent=5;power_feed(&battery,&x);tick();assert(battery.eco);shot("low5.raw");
+ int n=starts;start_location();assert(a.locating==LOC_OFFLINE&&starts==n);home();
+ x.percent=3;for(int i=0;i<8;i++)power_feed(&battery,&x);
+ assert(battery.low_count==0);
+ x.percent=2;power_feed(&battery,&x);power_feed(&battery,&x);
+ assert(!battery.saying_goodnight);
+ power_feed(&battery,NULL);assert(!battery.valid&&!battery.low_count);
+ for(int i=0;i<3;i++)power_feed(&battery,&x);
+ assert(battery.saying_goodnight&&battery.low_count==3);shot("goodnight.raw");
+ tap(222,441);assert(a.page==HOME);
+ x.usb=true;power_feed(&battery,&x);assert(!battery.saying_goodnight&&battery.charging);
+ x.usb=false;x.ma=18;power_feed(&battery,&x);assert(!battery.low_count&&battery.charging);
+ x.ma=-50;x.percent=0;for(int i=0;i<4;i++)power_feed(&battery,&x);
+ assert(battery.saying_goodnight&&battery.low_count==4);
+ // Rebound after cutoff must not restart a full UI on 3-5%.
+ battery=(PowerGuard){.latched=true};x.percent=4;
+ for(int i=0;i<3;i++)power_feed(&battery,&x);
+ assert(battery.latched&&battery.saying_goodnight);
+ x.ma=30;power_feed(&battery,&x);assert(!battery.saying_goodnight&&battery.latched);
+ x.percent=6;power_feed(&battery,&x);power_feed(&battery,&x);assert(battery.latched);
+ power_feed(&battery,&x);assert(!battery.latched&&!battery.eco);
+ x.ma=-45;x.percent=3;power_feed(&battery,&x);assert(!battery.low_count);
+ x.percent=255;power_feed(&battery,&x);assert(!battery.valid&&!battery.saying_goodnight);
+ x.percent=0;x.mv=0;for(int i=0;i<4;i++)power_feed(&battery,&x);
+ assert(!battery.valid&&!battery.saying_goodnight);
+ x.mv=3600;x.ma=0;x.discharging=false;
+ for(int i=0;i<4;i++)power_feed(&battery,&x);
+ assert(!battery.saying_goodnight);
+ assert(!memcmp(&before,&save,sizeof save));
+ battery=(PowerGuard){0};warned=false;hint_until=0;memcpy(&a,ui,sizeof a);
+}
 int main(void){
  fb=malloc(480*480*2);setup();assert(images&&fb);test_menu_navigation();tap(200,160);assert(a.page==HOME);
  SavedV1 legacy={.tag=0x544e3031,.total=2,.last=430,.city=7,.heart=70,.wins=2,.story=6};legacy.ids[0]=9;legacy.ids[1]=429;legacy.tastes[17]=6;
@@ -118,7 +155,7 @@ int main(void){
  Saved current=save;a.page=GUIDE;assert(load_archive(&current,sizeof current)&&a.page==HOME);
  save.follow=1;save.seen=17;save.chatCount=4;clear_test_data();
  assert(save.tag==0x544e3032&&save.city==7&&save.follow&&save.heart==55&&!save.total&&!save.wins&&!save.seen&&!save.chatCount&&!save.tastes[17]&&!save.last&&!save.ids[1]);save.follow=0;
- test_lighting();test_locations();
+ test_power();test_lighting();test_locations();
  tap(44,20);tap(252,329);assert(save.follow);card(0,HOME);tap(300,444);assert(save.city==3);done();tap(414,347);assert(!save.total);
  tap(44,20);tap(84,113);assert(!save.follow&&save.city==7);
  tap(69,427);assert(a.page==GAME);tap(70,183);assert(a.page==ALBUM);shot("album.raw");

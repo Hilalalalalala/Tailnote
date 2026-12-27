@@ -10,6 +10,15 @@
 #include "pictures.h"
 #include "letters.h"
 #include "location.h"
+#include "power_guard.h"
+#ifdef ESP_PLATFORM
+#define battery (*power_board_state())
+#else
+static PowerGuard battery;
+#endif
+static bool warned;
+static int hint_until;
+
 #ifndef TEST_UI
 #include "app_hello.h"
 #include "bundle_gsp.h"
@@ -270,6 +279,7 @@ static bool locating(void){
  return a.locating==LOC_SEARCH||a.locating==LOC_CLOCK||a.locating==LOC_REQUEST;
 }
 static void start_location(void){
+ if(battery.eco){a.location=0;a.page=LOCATE;a.locating=LOC_OFFLINE;return;}
  a.location=0;a.page=LOCATE;a.locating=LOC_SEARCH;a.scan_started_ms=drink_clock_ms();
  scene_scan_start();
 }
@@ -703,16 +713,26 @@ static void goldCup(void){
  if((a.t/3)%4==2)star(133,239,0xfffcda);
 }
 
-static void render(void){
+static void battery_badge(int x,int y){
+ unsigned ink=battery.charging?0x84e3bf:battery.percent<=TN_WARN?0xff8975:GOLD;
+ char level[12];snprintf(level,sizeof level,"%d%%",battery.percent);
+ rect(x,y,59,26,BG);
+ rect(x+5,y+7,17,12,ink);rect(x+7,y+9,13,8,BG);rect(x+22,y+10,2,6,ink);
+ rect(x+8,y+10,max2(2,battery.percent*11/100),6,ink);
+ mid(x+25,y+6,32,14,ink,level);
+}
+static void render_scene(void){
  a.window_light=-1; // Only check for lighting changes while the window is visible.
  char buf[132];rect(0,0,480,480,BG);
  switch(a.page){
- case HOME:case GUIDE:
-  bar(a.pose,a.line,a.phase?"跳过":a.undo>a.t?"撤销":"手记",a.phase==1||a.phase==2||(a.phase==3&&a.tasting));
+ case HOME:case GUIDE:{
+  bool hint=a.page==HOME&&a.t<hint_until&&!a.phase&&battery.valid&&!battery.charging;
+  bar(hint?4:a.pose,hint?"喵，我有点困了，给我充会儿电吧。":a.line,a.phase?"跳过":a.undo>a.t?"撤销":"手记",a.phase==1||a.phase==2||(a.phase==3&&a.tasting));
   if((save.seen&GOLD_CUP)&&!a.phase)goldCup();
   if(!a.phase){
    btn(13,9,86,38,cities[save.city],false);snprintf(buf,sizeof buf,"快乐 %d",save.heart);
    btn(174,10,132,36,buf,false);btn(365,9,102,38,"今日闲聊",false);
+   if(battery.valid&&battery.percent<=TN_BADGE)battery_badge(107,15);
   }
   buttons("玩游戏","来一杯","对话");
   if(a.page==GUIDE){
@@ -721,7 +741,7 @@ static void render(void){
    mid(40,175,400,19,0xffe7c1,"反向滑回吧台，酒卡左右翻页");
    mid(40,211,400,19,WARM,"下滑返回    ·    轻触开始");
   }
-  break;
+  break;}
  case INDEX:
   title("","随手翻翻");btn(24,8,136,41,"回吧台",false);
   snprintf(buf,sizeof buf,"%d 款",NUM);mid(160,18,160,20,GOLD,buf);
@@ -801,7 +821,7 @@ static void render(void){
   }
   modalBox("手动选择所在城市");
   if(a.locating==LOC_CONFIG)snprintf(buf,sizeof buf,"扫到 %d 个热点，请在 Vibe 配网",scene_network_count());
-  mid(33,84,414,16,0xf7c590,a.locating==LOC_CONFIG?buf:a.locating==LOC_OFFLINE?"未连上 Wi-Fi，请手选或重试":"网络定位不可用，请手选或重试");
+  mid(33,84,414,16,0xf7c590,battery.eco?"电量低，请手选城市":a.locating==LOC_CONFIG?buf:a.locating==LOC_OFFLINE?"未连上 Wi-Fi，请手选或重试":"网络定位不可用，请手选或重试");
   if(a.cleaned)mid(30,438,420,13,GOLD,a.cleaned>0?"测试记录已清空":"清理未完成");
   for(int j=0;j<18;j++)btn(41+j%3*135,114+j/3*44,128,40,nearby[j+a.location*18].name,false);
   btn(41,386,127,47,a.location?"上一页":"更多城市",false);btn(176,386,127,47,"经纬度",false);btn(311,386,127,47,"重新定位",true);break;
@@ -902,6 +922,21 @@ static void render(void){
  }
 }
 
+static void render(void){
+ if(battery.saying_goodnight){
+  rect(0,0,W,W,0x100d17);
+  picture(CAT+4,240,259,174);
+  mid(30,294,420,22,GOLD,"今晚就陪你到这里啦。");
+  mid(30,333,420,18,0xffeed9,"等我睡醒，我们再见。");
+  char note[64];snprintf(note,sizeof note,"电量 %d%%  ·  正在关机",battery.percent);
+  mid(30,402,420,16,ROSE,note);
+  return;
+ }
+ render_scene();
+ // Reduce OLED light output without altering the panel's saved brightness.
+ if(battery.eco)for(int k=0;k<W*W;k++)fb[k]=(fb[k]>>1)&0x7bef;
+}
+
 static void talk(void){a.page=TALK;a.story=save.story++%NSTORY;a.answer=0;store();}
 static void recommend(int k){
  const char *keys[]={"烟熏","果","气泡","苦",""};
@@ -931,6 +966,8 @@ static void back(void){
  }
 }
 static void touch(int x,int y,int dx,int dy){
+ if(battery.saying_goodnight)return;
+ hint_until=0;
  if(a.page==GUIDE){back();return;}
  if(a.page==CLEAR_RACK){
   if(abs(dx)>14||abs(dy)>14){a.page=a.confirmFrom;return;}
@@ -1121,8 +1158,8 @@ static bool tick_state(void){
   if(a.locating!=status){a.locating=status;return true;}
  }
  if(a.page==PAIR&&a.freeze&&a.t>=a.freeze){a.freeze=0;a.a=a.b=-1;return true;}
- if(a.page==SHELF)return a.t%17==0;
- if(a.page==ACT||a.page==REACT)return a.t%2==0;
+ if(a.page==SHELF)return !battery.eco&&a.t%17==0;
+ if(a.page==ACT||a.page==REACT)return !battery.eco&&a.t%2==0;
  if(a.page!=HOME)return false;
  if(a.phase){
   int dt=a.t-a.started;
@@ -1140,12 +1177,23 @@ static bool tick_state(void){
  }
  if(changed)return true;
  if(a.until&&a.t>=a.until){say(welcome[save.city],0,0);return true;}
- if(a.t%51==0&&!a.until){a.pose=rng(2)?1:8;a.until=a.t+8;return true;}
- return a.t==a.undo||((save.seen&GOLD_CUP)&&a.t%3==0);
+ if(!battery.eco&&a.t%51==0&&!a.until){a.pose=rng(2)?1:8;a.until=a.t+8;return true;}
+ return a.t==a.undo||(!battery.eco&&(save.seen&GOLD_CUP)&&a.t%3==0);
 }
 static bool tick(void){
- // Run animations and location polling even at the instant the light changes.
- return tick_state()||(a.window_light>=0&&a.t%5==0&&a.window_light!=scene_light(save.city));
+ bool refresh=false;
+#ifdef ESP_PLATFORM
+ refresh=power_board_poll();
+ if(refresh)scene_save_power(battery.eco);
+#endif
+ if(battery.saying_goodnight){a.down=0;return refresh;}
+ if(battery.eco&&a.page==LOCATE&&locating()){a.locating=LOC_OFFLINE;refresh=true;}
+ if(battery.valid&&battery.percent>TN_WARN+2)warned=false;
+ if(battery.valid&&!battery.charging&&battery.percent<=TN_WARN&&!warned&&a.page==HOME&&!a.phase){
+  warned=true;hint_until=a.t+36;refresh=true;
+ }
+ return tick_state()||refresh||a.t==hint_until||
+        (a.window_light>=0&&a.t%5==0&&a.window_light!=scene_light(save.city));
 }
 #ifndef TEST_UI
 struct app_hello{esp_gsp_handle_t ui;void *timer;esp_gsp_err_t err;};
@@ -1163,6 +1211,7 @@ static void repaint(struct app_hello *s){
 }
 static void point(esp_gsp_handle_t ui,int32_t x,int32_t y,bool pressed,void *ctx){
  (void)ui;
+ if(battery.saying_goodnight)return;
  if(pressed){
   if(!a.down){a.sx=x;a.sy=y;a.down=1;a.dragTop=a.top;a.dragged=0;}
   a.x=x;a.y=y;
@@ -1180,6 +1229,9 @@ esp_gsp_err_t app_hello_create(esp_gsp_handle_t ui,app_hello_handle_t *out){
  fb=malloc(W*W*2);
 #endif
  if(!fb)return ESP_GSP_ERR_NO_MEM;
+#ifdef ESP_PLATFORM
+ scene_save_power(battery.eco);
+#endif
  setup();
 #ifndef ESP_PLATFORM
  if(!images)return ESP_GSP_ERR_NO_MEM;
